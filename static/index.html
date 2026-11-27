@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lava Digital Group — Banner QC Engine</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+</head>
+<body>
+  <!-- HEADER -->
+  <header class="app-header">
+    <div class="header-brand">
+      <div class="logo-badge">LDG</div>
+      <div>
+        <h1 class="header-title">LAVA DIGITAL GROUP — BANNER QC ENGINE</h1>
+        <p class="header-subtitle">Google Campaign Manager 360 (CM360) Automated Quality Assurance</p>
+      </div>
+    </div>
+    <div class="header-actions" style="display:flex;align-items:center;gap:12px;">
+      <div class="ocr-header-select" style="display:flex;align-items:center;gap:8px;">
+        <label for="ocr-backend-select" style="color:#fff;font-weight:500;">OCR:</label>
+        <select id="ocr-backend-select" class="btn btn-secondary" style="background:#2d3748;color:#fff;border:none;">
+          <option value="auto" selected>Automatic</option>
+          <option value="vision">Apple Vision</option>
+          <option value="gemini">Gemini Vision</option>
+          <option value="easyocr">EasyOCR</option>
+        </select>
+        <select id="ocr-scope-select" class="btn btn-secondary" style="background:#4a5568;color:#fff;border:none;">
+          <option value="run" selected>Only for this run</option>
+          <option value="default">Save as default</option>
+        </select>
+        <span id="ocr-status-msg" style="color:#10b981;font-size:0.78rem;display:none;"></span>
+      </div>
+      <button id="btn-toggle-chat" class="btn btn-secondary">
+        <span>💬</span> AI Chat
+      </button>
+    </div>
+  </header>
+
+  <div class="app-container">
+    <main class="main-content">
+      
+      <!-- SECTION: UPLOAD & RUN -->
+      <section class="card upload-section">
+        <h2 class="section-title">Upload & Run</h2>
+        
+        <div id="dropzone" class="dropzone">
+          <input type="file" id="file-input" accept=".xlsx,.xlsm" hidden>
+          <div class="dropzone-inner">
+            <div class="dropzone-icon">📂</div>
+            <div class="dropzone-text">
+              <strong>Drag & Drop Excel Media Plan Here</strong>, or <span>click to browse</span> (.xlsx)
+            </div>
+            <div class="dropzone-hint">Extracts Campaign, Series, Placements, Declared Dimensions, and CM360 Tags</div>
+          </div>
+        </div>
+
+        <!-- STAGED PREVIEW -->
+        <div id="staged-card" class="staged-card" style="display: none;">
+          <div class="staged-info">
+            <span class="staged-badge">Ready to Audit</span>
+            <strong id="staged-file-name">campaign_plan.xlsx</strong>
+            <span id="staged-summary" class="muted-text">(18 placements, Campaign 36796573)</span>
+          </div>
+          <div class="staged-controls">
+            <div class="concurrency-picker">
+              <label>Concurrency:</label>
+              <button id="btn-dec-concurrency" class="btn-step">−</button>
+              <span id="concurrency-val">8</span>
+              <button id="btn-inc-concurrency" class="btn-step">+</button>
+            </div>
+            <button id="btn-start-audit" class="btn btn-primary">Start Full Campaign Audit</button>
+            <button id="btn-cancel-staged" class="btn btn-outline">Cancel</button>
+          </div>
+        </div>
+
+        <div class="divider-text"><span>OR TEST A SINGLE TAG</span></div>
+
+        <!-- SINGLE TAG TESTER -->
+        <div class="single-tag-form">
+          <textarea id="single-tag-input" rows="2" placeholder="Paste &lt;ins class='dcmads' style='width:300px;height:250px' ...&gt;&lt;script src='...'&gt;&lt;/script&gt;&lt;/ins&gt; tag here..."></textarea>
+          <div class="tag-form-options">
+            <div class="option-field">
+              <label>Dimension:</label>
+              <input type="text" id="tag-dim-input" value="" placeholder="Auto (analysed from tag)">
+            </div>
+            <div class="option-field">
+              <label>Target Model:</label>
+              <select id="tag-model-input">
+                <option value="Ranger" selected>Ranger</option>
+                <option value="Everest">Everest</option>
+                <option value="Territory">Territory</option>
+                <option value="Explorer">Explorer</option>
+                <option value="Transit">Transit</option>
+                <option value="Ranger Raptor">Ranger Raptor</option>
+              </select>
+            </div>
+            <div class="option-field">
+              <label>Type:</label>
+              <select id="tag-type-input">
+                <option value="RAQ" selected>RAQ (Request a Quote)</option>
+                <option value="TD">TD (Test Drive)</option>
+              </select>
+            </div>
+            <button id="btn-test-tag" class="btn btn-secondary">Test Tag (In-Memory)</button>
+          </div>
+          <!-- PROGRESS INDICATOR FOR SINGLE TAG TEST -->
+          <div id="tag-test-progress" style="display: none; width: 100%; margin-top: 14px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <span id="tag-test-status" class="muted-text">Validating tag syntax...</span>
+              <span id="tag-test-pct" class="progress-pct-badge">0%</span>
+            </div>
+            <div class="progress-bar-container">
+              <div id="tag-test-progress-fill" class="progress-bar-fill"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION: LIVE AUDIT RESULTS -->
+      <section id="live-results-section" class="card" style="display: none;">
+        <div class="section-header-flex">
+          <div>
+            <h2 class="section-title" id="live-run-title">Live Audit Results</h2>
+            <div id="live-run-subtitle" class="muted-text">Processing placements...</div>
+          </div>
+          <div id="live-verdict-badge" class="verdict-badge pending">RUNNING</div>
+        </div>
+
+        <div class="progress-bar-container">
+          <div id="progress-bar-fill" class="progress-bar-fill"></div>
+        </div>
+        <div class="progress-stats">
+          <span id="progress-text"><strong id="progress-pct" class="progress-pct-badge" style="margin-right:8px;">0%</strong> 0 / 0 Completed</span>
+          <span id="progress-counts">✅ 0 Passed | ❌ 0 Failed</span>
+        </div>
+
+        <div class="table-responsive">
+          <table class="data-table" id="live-table">
+            <thead>
+              <tr>
+                <th>Placement</th>
+                <th>Size</th>
+                <th>Series</th>
+                <th>Load</th>
+                <th>Safety</th>
+                <th>Creatives</th>
+                <th>Failure Details</th>
+              </tr>
+            </thead>
+            <tbody id="live-table-body">
+              <!-- Dynamically populated rows -->
+            </tbody>
+          </table>
+        </div>
+
+        <div class="report-actions" id="report-action-buttons" style="display: none;">
+          <button id="btn-open-summary" class="btn btn-primary">Open Full Report (summary.md)</button>
+          <button id="btn-download-json" class="btn btn-outline">Download Data (report.json)</button>
+        </div>
+      </section>
+
+      <!-- SECTION: ALL CAMPAIGNS (HIERARCHICAL ACCORDION) -->
+      <section class="card campaigns-section">
+        <div class="section-header-flex">
+          <h2 class="section-title">All Campaigns</h2>
+          <button id="btn-refresh-campaigns" class="btn-refresh" title="Refresh">↻ Refresh</button>
+        </div>
+        
+        <div id="campaigns-tree" class="campaigns-tree">
+          <div class="empty-state">Loading campaigns...</div>
+        </div>
+      </section>
+
+    </main>
+
+      <!-- Gemini API Prompt Modal -->
+  <div id="gemini-prompt-modal" class="modal" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);justify-content:center;align-items:center;">
+    <div class="modal-content" style="background:#fff;padding:20px;border-radius:8px;max-width:400px;width:90%;">
+      <h2>Connect Gemini API</h2>
+      <p>To enable AI chat, add a <code>GEMINI_API_KEY</code> to the project's <code>.env</code> file.</p>
+      <p>Copy your API key below and add it to <code>.env</code> as:</p>
+      <pre>GEMINI_API_KEY=YOUR_KEY_HERE</pre>
+      <button id="gemini-prompt-close" class="btn btn-primary">Got it</button>
+    </div>
+  </div>
+
+    <aside id="chat-drawer" class="chat-drawer">
+      <div class="chat-header">
+        <div class="chat-title">
+          <span>💬</span>
+          <div>
+            <strong>Ad Ops QC Assistant</strong>
+            <div class="chat-status-text">Powered by Gemini</div>
+          </div>
+        </div>
+        <button id="btn-close-chat" class="btn-close">&times;</button>
+      </div>
+
+      <div class="chat-context-select">
+        <label>Active Context:</label>
+        <select id="chat-campaign-select">
+          <option value="">(All Campaigns)</option>
+        </select>
+      </div>
+
+      <div id="chat-messages" class="chat-messages">
+        <div class="chat-bubble ai">
+          Hello! I can answer natural language questions about your QC audits, e.g.:
+          <br><br>
+          <em>"Which Everest placements had size discrepancies?"</em><br>
+          <em>"Why did placement 457098850 fail?"</em>
+        </div>
+      </div>
+
+      <form id="chat-form" class="chat-input-form">
+        <input type="text" id="chat-input" placeholder="Ask about campaign audits..." autocomplete="off">
+        <button type="submit" class="btn btn-primary" id="btn-chat-send">Send</button>
+      </form>
+    </aside>
+  </div>
+
+  <!-- MODAL: SUMMARY.MD REPORT VIEWER -->
+  <div id="modal-summary" class="modal-backdrop" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-summary-title">Executive Quality Control Audit Report</h3>
+        <button class="modal-close" id="btn-close-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <pre id="modal-summary-content" class="markdown-preview"></pre>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btn-copy-summary">Copy Markdown</button>
+        <button class="btn btn-outline" id="btn-dismiss-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=5"></script>
+</body>
+</html>

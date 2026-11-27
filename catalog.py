@@ -1,0 +1,247 @@
+"""
+catalog.py
+──────────
+Official Ford Vietnam Vehicle Catalog & Alias Dictionary.
+Handles:
+  - Canonical Model & Series resolution
+  - Placement suffix parsing
+  - CTA button intent classification (RAQ / TD)
+  - Landing page query parsing & matching
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+def strip_diacritics(s: str) -> str:
+    """Remove diacritic marks from a Unicode string."""
+    return unicodedata.normalize('NFD', s).encode('ascii', 'ignore').decode('utf-8')
+from typing import Optional
+from urllib.parse import parse_qs, unquote, urlparse
+
+# Canonical model list
+OFFICIAL_MODELS = [
+    "Ranger",
+    "Ranger Raptor",
+    "Everest",
+    "Territory",
+    "Explorer",
+    "Transit",
+]
+
+# Placement suffix & Series mapping
+FORD_SERIES_ALIAS_MAP = {
+    # Ranger
+    "WT": "Wildtrak",
+    "WILDTRAK": "Wildtrak",
+    "RT": "Raptor",
+    "RAPTOR": "Raptor",
+    "XLS": "XLS",
+    "XL": "XL",
+    "STORMTRAK": "Stormtrak",
+    # Everest
+    "PLATINUM+": "Platinum",
+    "PLATINUM +": "Platinum",
+    "PLATINUM": "Platinum",
+    "TITANIUM+": "Titanium+",
+    "TITANIUM PLUS": "Titanium+",
+    "TITANIUM": "Titanium",
+    "AMBIENTE": "Ambiente",
+    # Territory & Shared
+    "SPORT": "Sport",
+    "TREND": "Trend",
+    "TITANIUM X": "Titanium X",
+    "TITANIUMX": "Titanium X",
+    "LIMITED": "Limited",
+    "PREMIUM": "Premium",
+    "PREMIUM 18S": "Premium",
+    "PREMIUM 18S_": "Premium",
+    # Generic / Multi-trim
+    "OTHER VARIANT": "Other Variant",
+    "OTHER VARIANTS": "Other Variant",
+    "OTHER": "Other Variant",
+    "ALL": "Other Variant",
+}
+
+# Regex to detect series from placement name
+# Placements often look like:
+# 'f_vn_t1_ranger_oct26_ds_300x600_cpl_raq-XLS'
+# 'f_vn_t1_ranger_oct26_ds_970x250_cpl_raq-WT'
+# '..._RAQ_other variant'
+SERIES_SUFFIX_PATTERN = re.compile(
+    r"[_\-](?:raq|td)?[_\-]?([a-zA-Z0-9\+\s]+)$",
+    re.IGNORECASE,
+)
+
+# CTA button intent patterns
+CTA_RAQ_PATTERNS = [
+    r"yêu\s*cầu\s*báo\s*giá",
+    r"nhận\s*báo\s*giá",
+    r"báo\s*giá\s*ngay",
+    r"báo\s*giá",
+    r"request\s*(?:a\s*)?quote",
+    r"get\s*(?:a\s*)?quote",
+    r"quote",
+]
+
+CTA_TD_PATTERNS = [
+    r"đăng\s*ký\s*lái\s*thử",
+    r"đặt\s*lịch\s*lái\s*thử",
+    r"lái\s*thử\s*ngay",
+    r"lái\s*thử",
+    r"test\s*drive",
+    r"book\s*(?:a\s*)?test\s*drive",
+]
+
+
+# Normalized pattern lists without diacritics for robust matching
+CTA_RAQ_PATTERNS_NORMALIZED = [strip_diacritics(p) for p in CTA_RAQ_PATTERNS]
+CTA_TD_PATTERNS_NORMALIZED = [strip_diacritics(p) for p in CTA_TD_PATTERNS]
+
+def resolve_series(placement_name: str) -> tuple[Optional[str], Optional[str]]:
+    """
+    Given a placement name, extracts (raw_series, canonical_series).
+    Returns (raw, canonical) or (None, None).
+    """
+    clean_name = placement_name.strip()
+
+    # Check for 'other variant' explicitly first
+    if re.search(r"other[\s_]*variants?", clean_name, re.IGNORECASE):
+        return ("other variant", "Other Variant")
+
+    # Try suffix match
+    match = SERIES_SUFFIX_PATTERN.search(clean_name)
+    if match:
+        raw = match.group(1).strip()
+        canonical = FORD_SERIES_ALIAS_MAP.get(raw.upper())
+        if canonical:
+            return (raw, canonical)
+
+    # Secondary check: search anywhere in name for known tokens
+    # Sort keys by length descending so TITANIUM+ matches before TITANIUM
+    for key in sorted(FORD_SERIES_ALIAS_MAP.keys(), key=len, reverse=True):
+        pattern = rf"(?:[_\-\s]|^){re.escape(key)}(?:[_\-\s]|$)"
+        if re.search(pattern, clean_name, re.IGNORECASE):
+            return (key, FORD_SERIES_ALIAS_MAP[key])
+
+    return (None, None)
+
+
+def detect_campaign_type(name: str) -> str:
+    """
+    Determines if campaign/placement is RAQ or TD. Defaults to RAQ.
+    """
+    lower = name.lower()
+    if "_td" in lower or "-td" in lower or "test_drive" in lower or "testdrive" in lower or "lái thử" in lower or "lai thu" in lower:
+        return "TD"
+    return "RAQ"
+
+
+def detect_target_model(name: str) -> str:
+    """
+    Infers target vehicle model from campaign name or placement name.
+    """
+    lower = name.lower()
+    if "raptor" in lower:
+        return "Ranger Raptor"
+    if "ranger" in lower:
+        return "Ranger"
+    if "everest" in lower:
+        return "Everest"
+    if "territory" in lower:
+        return "Territory"
+    if "explorer" in lower:
+        return "Explorer"
+    if "transit" in lower:
+        return "Transit"
+    return "Ranger"  # Default fallback
+
+
+def classify_cta_intent(text: str) -> Optional[str]:
+    """
+    Classify CTA text as 'RAQ', 'TD', or None.
+    """
+    if not text:
+        return None
+    cleaned = text.strip().lower()
+    normalized = strip_diacritics(cleaned)
+
+    for pat in CTA_RAQ_PATTERNS_NORMALIZED:
+        if re.search(pat, normalized):
+            return "RAQ"
+
+    for pat in CTA_TD_PATTERNS_NORMALIZED:
+        if re.search(pat, normalized):
+            return "TD"
+
+    return None
+
+
+def parse_landing_page(url: Optional[str]) -> dict[str, Optional[str]]:
+    """
+    Parses a landing page URL to extract:
+      - url (str)
+      - model (canonical Ford model or raw query)
+      - series (canonical series or raw query)
+      - page_type ('RAQ' | 'TD' | None)
+    """
+    result = {
+        "url": url,
+        "model": None,
+        "series": None,
+        "page_type": None,
+    }
+    if not url:
+        return result
+
+    parsed = urlparse(url)
+    path = parsed.path.lower()
+    query = parse_qs(parsed.query)
+
+    # Unwrap CM360 click-tracker URL: real destination is in the `adurl` param
+    # e.g. adclick.g.doubleclick.net/pcs/click?...&adurl=https://www.ford.com.vn/...
+    adurl_list = query.get("adurl", [])
+    if adurl_list:
+        real_url = unquote(adurl_list[0]).strip()
+        if real_url:
+            parsed = urlparse(real_url)
+            path = parsed.path.lower()
+            query = parse_qs(parsed.query)
+            result["url"] = real_url  # report the unwrapped URL
+
+    # Detect page type from path
+    if "request-a-quote" in path or "bao-gia" in path:
+        result["page_type"] = "RAQ"
+    elif "test-drive" in path or "lai-thu" in path:
+        result["page_type"] = "TD"
+
+    # Extract model query
+    raw_models = query.get("model", [])
+    if raw_models:
+        raw_model = unquote(raw_models[0]).strip()
+        # Canonicalize model
+        lower_m = raw_model.lower()
+        if "raptor" in lower_m:
+            result["model"] = "Ranger Raptor"
+        elif "ranger" in lower_m:
+            result["model"] = "Ranger"
+        elif "everest" in lower_m:
+            result["model"] = "Everest"
+        elif "territory" in lower_m:
+            result["model"] = "Territory"
+        elif "explorer" in lower_m:
+            result["model"] = "Explorer"
+        elif "transit" in lower_m:
+            result["model"] = "Transit"
+        else:
+            result["model"] = raw_model
+
+    # Extract series query
+    raw_series = query.get("series", [])
+    if raw_series:
+        s_val = unquote(raw_series[0]).strip()
+        canonical = FORD_SERIES_ALIAS_MAP.get(s_val.upper())
+        result["series"] = canonical if canonical else s_val
+
+    return result

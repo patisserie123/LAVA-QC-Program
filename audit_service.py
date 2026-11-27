@@ -1,0 +1,482 @@
+"""
+audit_service.py
+────────────────
+Audit Execution & Orchestration Service.
+Coordinates Excel parsing, concurrent Playwright execution, 6-point QC evaluation,
+conditional DOM snapshotting, report generation, and SQLite index maintenance.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import asdict
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import shutil
+import tempfile
+from typing import Any, Callable, Optional
+
+from catalog import detect_campaign_type, detect_target_model
+import database
+from parser import ParsedPlacement, parse_excel_media_plan, validate_dcm_tag_syntax, extract_tag_dimension
+from qc_engine import evaluate_placement_checks
+from reporter.template import CheckReport, Creative, Placement, render_summary, write_summary
+from runner import audit_single_placement
+
+OUTPUT_DIR = Path(__file__).parent / "output"
+OUTPUT_DIR.mkdir(exist_ok=True)
+PLACEMENT_TIMEOUT = 180.0  # Max seconds allowed per placement audit
+
+
+def update_campaign_json(
+    campaign_id: int,
+    campaign_name: str,
+    target_model: str,
+    campaign_type: str,
+    advertiser_id: int,
+    advertiser_name: str,
+    check_id: int,
+    placements: list[Placement],
+) -> Path:
+    """Updates output/{campaign_id}/campaign.json source of truth."""
+    camp_dir = OUTPUT_DIR / str(campaign_id)
+    camp_dir.mkdir(parents=True, exist_ok=True)
+    json_path = camp_dir / "campaign.json"
+
+    data = {
+        "campaign_id": campaign_id,
+        "campaign_name": campaign_name,
+        "target_model": target_model,
+        "campaign_type": campaign_type,
+        "advertiser_id": advertiser_id,
+        "advertiser_name": advertiser_name,
+        "last_updated": datetime.now(timezone.utc).isoformat(),
+        "checks": [],
+        "series": {},
+        "placements": [],
+    }
+
+    if json_path.exists():
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    if check_id not in data.get("checks", []):
+        data.setdefault("checks", []).append(check_id)
+
+    # Rebuild series map and placement list
+    series_map: dict[str, list[int]] = {}
+    placement_dicts = []
+
+    for p in placements:
+        s_label = p.series_canonical or "No Series"
+        series_map.setdefault(s_label, []).append(p.placement_id)
+        p_dict = asdict(p)
+        # remove internal raw html if present
+        placement_dicts.append(p_dict)
+
+    data["series"] = series_map
+    data["placements"] = placement_dicts
+
+    json_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return json_path
+
+
+async def test_single_tag(
+    tag_html: str,
+    declared_dim: Optional[str] = None,
+    target_model: str = "Ranger",
+    campaign_type: str = "RAQ",
+    ocr_backend: str = "auto",
+) -> dict[str, Any]:
+    """
+    Evaluates a single tag.
+    Analyzes dimension from the tag itself and checks it with the creative.
+    Saves preview screenshots under output/preview/ so they are served to the UI.
+    """
+    preview_dir = OUTPUT_DIR / "preview"
+    # Clean previous preview files
+    if preview_dir.exists():
+        shutil.rmtree(preview_dir, ignore_errors=True)
+    preview_dir.mkdir(parents=True, exist_ok=True)
+
+    # Pre-check
+    syntax_ok, syntax_err = validate_dcm_tag_syntax(tag_html)
+    tag_dim = extract_tag_dimension(tag_html)
+
+    # Analyze dimension from the tag itself:
+    # If declared_dim is omitted, empty, or "auto", use tag_dim directly
+    if not declared_dim or not str(declared_dim).strip() or str(declared_dim).strip().lower() == "auto":
+        effective_dim = tag_dim
+    else:
+        effective_dim = declared_dim.strip()
+
+    pre_check_passed = True
+    pre_check_error = None
+    failures = []
+
+    if not syntax_ok:
+        pre_check_passed = False
+        pre_check_error = syntax_err
+        failures.append(f"Pre-Check Error: {syntax_err}")
+
+    if not effective_dim:
+        pre_check_passed = False
+        pre_check_error = "Could not analyze banner dimension from tag style (missing width/height)."
+        failures.append(f"Pre-Check: {pre_check_error}")
+
+    # When the caller supplies an explicit declared_dim AND the tag has a different dimension → fail
+    _explicit_dim = declared_dim and str(declared_dim).strip() and str(declared_dim).strip().lower() != "auto"
+    if _explicit_dim and tag_dim and declared_dim.strip() != tag_dim:
+        pre_check_passed = False
+        dim_err = f"Declared dimension {declared_dim.strip()} ≠ tag dimension {tag_dim}"
+        pre_check_error = dim_err
+        failures.append(f"Pre-Check: {dim_err}")
+
+    placement = Placement(
+        placement_id=99999999,
+        placement_name="Single_Tag_Test",
+        series_raw=None,
+        series_canonical=None,
+        declared_dimension=effective_dim or "Unknown",
+        tag_path=str(preview_dir / "tag.html"),
+        pre_check_passed=pre_check_passed,
+        verdict="PASS" if pre_check_passed else "FAIL",
+        failures=failures,
+        creatives=[],
+        pre_check_excel_dimension=effective_dim,
+        pre_check_tag_dimension=tag_dim,
+        pre_check_error=pre_check_error,
+    )
+
+    if pre_check_passed:
+        placement_metrics: dict = {}
+        try:
+            creatives, err = await asyncio.wait_for(
+                audit_single_placement(
+                    placement_id=99999999,
+                    placement_name="Single_Tag_Test",
+                    declared_dimension=effective_dim,
+                    tag_html=tag_html,
+                    placement_dir=preview_dir,
+                    target_model=target_model,
+                    campaign_type=campaign_type,
+                    metrics_out=placement_metrics,
+                    ocr_backend=ocr_backend,
+                ),
+                timeout=PLACEMENT_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            creatives, err = [], f"Check 1 (Load): Single tag audit exceeded {int(PLACEMENT_TIMEOUT)}s timeout."
+            placement_metrics["outcome"] = "TIMEOUT"
+        except Exception as exc:
+            creatives, err = [], f"Execution error: {str(exc)}"
+            placement_metrics["outcome"] = "NO_CREATIVE_DISCOVERED"
+
+        if err and not creatives:
+            placement.verdict = "FAIL"
+            placement.outcome = placement_metrics.get("outcome", "NO_CREATIVE_DISCOVERED")
+            placement.failures.append(err)
+        else:
+            placement.creatives = creatives
+            placement.outcome = (
+                "PARTIAL_SUCCESS" if err
+                else placement_metrics.get("outcome", "SUCCESS" if creatives else "NO_CREATIVE_DISCOVERED")
+            )
+            verdict, check_failures = evaluate_placement_checks(placement, target_model, campaign_type)
+            placement.verdict = verdict
+            placement.failures = check_failures
+
+    report_obj = CheckReport(
+        check_id=1,
+        campaign_id=99999999,
+        campaign_name="Single Tag Test",
+        advertiser_id=8803572,
+        advertiser_name="Ford Vietnam Display",
+        target_model=target_model,
+        campaign_type=campaign_type,
+        check_date=datetime.now(timezone.utc).isoformat(),
+        check_scope="SINGLE_TAG",
+        check_result=placement.verdict,
+        total_placements=1,
+        passed_placements=1 if placement.verdict == "PASS" else 0,
+        failed_placements=0 if placement.verdict == "PASS" else 1,
+        placements=[placement],
+    )
+    summary_md = render_summary(report_obj)
+    res = asdict(placement)
+    res["summary_markdown"] = summary_md
+
+    # Attach relative screenshot URLs accessible from web UI (cache-busted per run)
+    cache_bust = int(datetime.now(timezone.utc).timestamp() * 1000)
+    for c in res.get("creatives", []):
+        if c.get("screenshot_path"):
+            p_name = Path(c["screenshot_path"]).name
+            c["screenshot_url"] = f"/output/preview/{p_name}?t={cache_bust}"
+
+    return res
+
+
+async def run_full_audit(
+    excel_path: Path,
+    concurrency: int = 8,
+    on_event: Optional[Callable[[str, dict], None]] = None,
+    ocr_backend: str = "auto",
+) -> dict[str, Any]:
+    """
+    Runs full campaign audit from an uploaded Excel file.
+    Supports workbooks containing multiple worksheets for different campaigns.
+    Streams events via on_event(event_name, data).
+    """
+    database.init_db()
+
+    parsed_list = parse_excel_media_plan(excel_path)
+    if not parsed_list:
+        raise ValueError("No valid placements could be parsed from the Excel file.")
+
+    # Group placements by campaign_id
+    campaign_groups: dict[int, list[ParsedPlacement]] = {}
+    for p in parsed_list:
+        campaign_groups.setdefault(p.campaign_id, []).append(p)
+
+    total_workbook_placements = len(parsed_list)
+    primary_campaign_id = list(campaign_groups.keys())[0]
+    primary_campaign_name = campaign_groups[primary_campaign_id][0].campaign_name
+
+    if on_event:
+        on_event("start", {
+            "campaign_id": primary_campaign_id,
+            "campaign_name": primary_campaign_name,
+            "total_campaigns": len(campaign_groups),
+            "total_placements": total_workbook_placements,
+        })
+
+    semaphore = asyncio.Semaphore(concurrency)
+    last_report_dict = {}
+
+    for campaign_id, c_placements in campaign_groups.items():
+        campaign_name = c_placements[0].campaign_name
+        advertiser_id = c_placements[0].advertiser_id
+        advertiser_name = c_placements[0].advertiser_name
+        target_model = detect_target_model(campaign_name)
+        campaign_type = detect_campaign_type(campaign_name)
+
+        # Setup directories for this campaign
+        camp_dir = OUTPUT_DIR / str(campaign_id)
+        camp_dir.mkdir(parents=True, exist_ok=True)
+        checks_base = camp_dir / "checks"
+        checks_base.mkdir(parents=True, exist_ok=True)
+
+        existing_checks = [int(p.name) for p in checks_base.iterdir() if p.is_dir() and p.name.isdigit()]
+        check_id = max(existing_checks, default=0) + 1
+
+        check_dir = checks_base / str(check_id)
+        check_dir.mkdir(parents=True, exist_ok=True)
+
+        database.upsert_campaign(campaign_id, str(camp_dir))
+
+        final_placements: list[Placement] = []
+
+        async def process_placement(p_data: ParsedPlacement) -> Placement:
+            async with semaphore:
+                p_dir = check_dir / str(p_data.placement_id)
+                tag_path = p_dir / "tag.html"
+
+                placement_obj = Placement(
+                    placement_id=p_data.placement_id,
+                    placement_name=p_data.placement_name,
+                    series_raw=p_data.series_raw,
+                    series_canonical=p_data.series_canonical,
+                    declared_dimension=p_data.declared_dimension,
+                    tag_path=str(tag_path),
+                    pre_check_passed=p_data.pre_check_passed,
+                    verdict="FAIL" if not p_data.pre_check_passed else "PASS",
+                    failures=list(p_data.failures),
+                    creatives=[],
+                    pre_check_excel_dimension=p_data.pre_check_excel_dimension,
+                    pre_check_tag_dimension=p_data.pre_check_tag_dimension,
+                    pre_check_error=p_data.pre_check_error,
+                )
+
+                # Fast Pre-Browser Fail Rule: If pre-check failed, skip browser!
+                if not p_data.pre_check_passed:
+                    if on_event:
+                        on_event("placement_done", asdict(placement_obj))
+                    return placement_obj
+
+                # Execute Playwright Runner with placement-level timeout guard
+                placement_metrics: dict = {}
+                try:
+                    creatives, err = await asyncio.wait_for(
+                        audit_single_placement(
+                            placement_id=p_data.placement_id,
+                            placement_name=p_data.placement_name,
+                            declared_dimension=p_data.declared_dimension,
+                            tag_html=p_data.tag_html,
+                            placement_dir=p_dir,
+                            target_model=target_model,
+                            campaign_type=campaign_type,
+                            metrics_out=placement_metrics,
+                            ocr_backend=ocr_backend,
+                        ),
+                        timeout=PLACEMENT_TIMEOUT,
+                    )
+                except asyncio.TimeoutError:
+                    creatives, err = [], f"Check 1 (Load): Placement exceeded maximum runtime limit of {int(PLACEMENT_TIMEOUT)}s."
+                    placement_metrics["outcome"] = "TIMEOUT"
+                except Exception as exc:
+                    creatives, err = [], f"Execution error: {str(exc)}"
+                    placement_metrics["outcome"] = "NO_CREATIVE_DISCOVERED"
+
+                if err and not creatives:
+                    placement_obj.verdict = "FAIL"
+                    placement_obj.outcome = placement_metrics.get("outcome", "NO_CREATIVE_DISCOVERED")
+                    placement_obj.failures.append(err)
+                else:
+                    placement_obj.creatives = creatives
+                    placement_obj.outcome = (
+                        "PARTIAL_SUCCESS" if err
+                        else placement_metrics.get("outcome", "SUCCESS" if creatives else "NO_CREATIVE_DISCOVERED")
+                    )
+                    # Evaluate 6-Point QC Checks
+                    verdict, failures = evaluate_placement_checks(
+                        placement_obj,
+                        target_model=target_model,
+                        campaign_type=campaign_type,
+                    )
+                    placement_obj.verdict = verdict
+                    placement_obj.failures = failures
+
+                if on_event:
+                    payload = asdict(placement_obj)
+                    for c_dict in payload.get("creatives", []):
+                        sp = c_dict.get("screenshot_path")
+                        if sp:
+                            try:
+                                rel = Path(sp).relative_to(OUTPUT_DIR)
+                                c_dict["screenshot_url"] = f"/output/{rel.as_posix()}"
+                            except ValueError:
+                                pass
+                    on_event("placement_done", payload)
+
+                return placement_obj
+
+        # Execute placements for this campaign concurrently with exception isolation
+        tasks = [process_placement(p) for p in c_placements]
+        raw_results = await asyncio.gather(*tasks, return_exceptions=True)
+        final_placements = []
+        for idx, res in enumerate(raw_results):
+            if isinstance(res, Exception):
+                p_fallback = c_placements[idx]
+                fallback_obj = Placement(
+                    placement_id=p_fallback.placement_id,
+                    placement_name=p_fallback.placement_name,
+                    series_raw=p_fallback.series_raw,
+                    series_canonical=p_fallback.series_canonical,
+                    declared_dimension=p_fallback.declared_dimension,
+                    tag_path="",
+                    pre_check_passed=False,
+                    verdict="FAIL",
+                    failures=[f"Fatal execution exception: {str(res)}"],
+                    creatives=[],
+                    pre_check_excel_dimension=p_fallback.pre_check_excel_dimension,
+                    pre_check_tag_dimension=p_fallback.pre_check_tag_dimension,
+                    pre_check_error=str(res),
+                )
+                final_placements.append(fallback_obj)
+            else:
+                final_placements.append(res)
+
+        total = len(final_placements)
+        passed = sum(1 for p in final_placements if p.verdict == "PASS")
+        failed = total - passed
+        overall_verdict = "FAIL" if failed > 0 else "PASS"
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        report_obj = CheckReport(
+            check_id=check_id,
+            campaign_id=campaign_id,
+            campaign_name=campaign_name,
+            advertiser_id=advertiser_id,
+            advertiser_name=advertiser_name,
+            target_model=target_model,
+            campaign_type=campaign_type,
+            check_date=now_iso,
+            check_scope="FULL",
+            check_result=overall_verdict,
+            total_placements=total,
+            passed_placements=passed,
+            failed_placements=failed,
+            placements=final_placements,
+        )
+
+        # 1. Write report.json
+        report_json_path = check_dir / "report.json"
+        report_dict = {
+            "check_id": check_id,
+            "campaign_id": campaign_id,
+            "campaign_name": campaign_name,
+            "advertiser_id": advertiser_id,
+            "advertiser_name": advertiser_name,
+            "target_model": target_model,
+            "campaign_type": campaign_type,
+            "check_date": now_iso,
+            "check_scope": "FULL",
+            "check_result": overall_verdict,
+            "summary": {
+                "total_placements": total,
+                "passed_placements": passed,
+                "failed_placements": failed,
+            },
+            "placements": [asdict(p) for p in final_placements],
+        }
+        report_json_path.write_text(json.dumps(report_dict, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        # 2. Write summary.md (Deterministic ASD-STE100)
+        summary_md_path = check_dir / "summary.md"
+        write_summary(report_obj, summary_md_path)
+
+        # 3. Update campaign.json
+        update_campaign_json(
+            campaign_id=campaign_id,
+            campaign_name=campaign_name,
+            target_model=target_model,
+            campaign_type=campaign_type,
+            advertiser_id=advertiser_id,
+            advertiser_name=advertiser_name,
+            check_id=check_id,
+            placements=final_placements,
+        )
+
+        # 4. Update SQLite index
+        db_check_id = database.insert_check(
+            campaign_id=campaign_id,
+            check_date=now_iso,
+            check_scope="FULL",
+            check_result=overall_verdict,
+            report_path=str(report_json_path),
+            summary_path=str(summary_md_path),
+        )
+        database.insert_history(
+            campaign_id=campaign_id,
+            event_type="IMPORT",
+            event_date=now_iso,
+            excel_filename=excel_path.name,
+            check_id=db_check_id,
+        )
+
+        last_report_dict = report_dict
+
+    if on_event:
+        on_event("complete", {
+            "check_id": last_report_dict.get("check_id", 1),
+            "campaign_id": last_report_dict.get("campaign_id", primary_campaign_id),
+            "verdict": last_report_dict.get("check_result", "FAIL"),
+            "total": total_workbook_placements,
+            "report_path": str(camp_dir / "checks" / str(last_report_dict.get("check_id", 1)) / "report.json"),
+            "summary_path": str(camp_dir / "checks" / str(last_report_dict.get("check_id", 1)) / "summary.md"),
+        })
+
+    return last_report_dict
