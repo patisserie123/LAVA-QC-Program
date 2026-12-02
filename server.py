@@ -10,7 +10,6 @@ Endpoints:
   - GET  /api/campaigns: List all campaigns
   - GET  /api/campaigns/{campaign_id}: Detailed campaign hierarchy
   - GET  /api/campaigns/{campaign_id}/checks/{check_id}: Specific check report & summary
-  - POST /api/chat: Optional Gemini-powered AI chat side-panel
 """
 
 from __future__ import annotations
@@ -38,9 +37,9 @@ import database
 from parser import parse_excel_media_plan
 from runner import BrowserManager
 
-load_dotenv()
-
 BASE_DIR = Path(__file__).parent
+load_dotenv(BASE_DIR / ".env", override=True)
+
 STATIC_DIR = BASE_DIR / "static"
 STATIC_DIR.mkdir(exist_ok=True)
 
@@ -87,10 +86,13 @@ class TestTagRequest(BaseModel):
     ocr_backend: str = "auto"
 
 
-class ChatRequest(BaseModel):
-    message: str
-    campaign_id: Optional[int] = None
-    check_id: Optional[int] = None
+class GeminiKeyRequest(BaseModel):
+    api_key: str
+    device_id: Optional[str] = None
+
+
+class DeviceAckRequest(BaseModel):
+    device_id: str
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -328,47 +330,85 @@ async def api_get_check_report(campaign_id: int, check_id: int):
     }
 
 
-@app.post("/api/chat")
-async def api_ai_chat(req: ChatRequest):
-    """
-    Optional Gemini AI Chat Side-Panel endpoint.
-    Answers natural language questions about campaign audit data.
-    """
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+def _mask_api_key(api_key: str) -> str:
     if not api_key:
-        return {
-            "reply": "⚠️ Gemini API key is not configured in `.env`. Core QC functions remain 100% operational. "
-                     "To activate natural language chat, provide a `GEMINI_API_KEY` in `.env`.",
-            "configured": False,
-        }
+        return ""
+    if len(api_key) <= 8:
+        return "*" * len(api_key)
+    return f"{api_key[:4]}{'•' * min(12, len(api_key) - 8)}{api_key[-4:]}"
 
-    # Gather campaign context
-    context_text = ""
-    if req.campaign_id:
-        camp_json = OUTPUT_DIR / str(req.campaign_id) / "campaign.json"
-        if camp_json.exists():
-            context_text += f"\nCampaign Data:\n{camp_json.read_text(encoding='utf-8')[:8000]}"
-        if req.check_id:
-            rep_path = OUTPUT_DIR / str(req.campaign_id) / "checks" / str(req.check_id) / "report.json"
-            if rep_path.exists():
-                context_text += f"\nCheck Report Data:\n{rep_path.read_text(encoding='utf-8')[:8000]}"
 
-    prompt = (
-        "You are the expert Ad Operations QC Assistant for Lava Digital Group.\n"
-        "You answer questions regarding digital advertising campaign quality control audits.\n"
-        "Here is the campaign audit data context:\n"
-        f"{context_text}\n\n"
-        f"User question: {req.message}"
-    )
+@app.get("/api/config/gemini-key")
+async def api_get_gemini_key(device_id: Optional[str] = None):
+    """Returns the current Gemini API key status and whether the device needs first-open prompting."""
+    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GENAI_API_KEY") or "").strip()
+    cleaned_device = (device_id or "").strip()
+    is_new_device = bool(cleaned_device) and not database.is_known_device(cleaned_device)
+    return {
+        "configured": bool(api_key),
+        "api_key": api_key,
+        "masked_key": _mask_api_key(api_key),
+        "is_new_device": is_new_device,
+        "needs_prompt": is_new_device or not bool(api_key),
+    }
 
-    try:
-        from google import genai
-        client = genai.Client(api_key=api_key)
-        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-        )
-        return {"reply": response.text, "configured": True}
-    except Exception as e:
-        return {"reply": f"Error calling Gemini: {str(e)}", "configured": True}
+
+@app.post("/api/config/gemini-key")
+async def api_set_gemini_key(req: GeminiKeyRequest):
+    """Saves a Gemini API key to the running environment and persists it to .env."""
+    api_key = (req.api_key or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Gemini API key cannot be empty.")
+
+    os.environ["GEMINI_API_KEY"] = api_key
+
+    env_path = BASE_DIR / ".env"
+    if env_path.exists():
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+        updated = False
+        new_lines = []
+        for line in lines:
+            if line.strip().startswith("GEMINI_API_KEY="):
+                new_lines.append(f'GEMINI_API_KEY="{api_key}"')
+                updated = True
+            else:
+                new_lines.append(line)
+        if not updated:
+            new_lines.append(f'GEMINI_API_KEY="{api_key}"')
+        env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    else:
+        env_path.write_text(f'GEMINI_API_KEY="{api_key}"\n', encoding="utf-8")
+
+    if req.device_id and req.device_id.strip():
+        database.register_device(req.device_id.strip())
+
+    return {"status": "ok", "configured": True}
+
+
+@app.post("/api/config/device-ack")
+async def api_ack_device(req: DeviceAckRequest):
+    """Marks a device_id as having completed the first-open Gemini API key prompt."""
+    device_id = (req.device_id or "").strip()
+    if not device_id:
+        raise HTTPException(status_code=400, detail="device_id cannot be empty.")
+    database.register_device(device_id)
+    return {"status": "ok", "device_id": device_id}
+
+
+@app.delete("/api/config/gemini-key")
+async def api_delete_gemini_key():
+    """Deletes the Gemini API key from the running environment and .env."""
+    os.environ.pop("GEMINI_API_KEY", None)
+    os.environ.pop("GENAI_API_KEY", None)
+
+    env_path = BASE_DIR / ".env"
+    if env_path.exists():
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+        new_lines = [
+            line for line in lines
+            if not line.strip().startswith("GEMINI_API_KEY=")
+            and not line.strip().startswith("GENAI_API_KEY=")
+        ]
+        env_path.write_text(("\n".join(new_lines) + "\n") if new_lines else "", encoding="utf-8")
+
+    return {"status": "ok", "configured": False}

@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
-
-def strip_diacritics(s: str) -> str:
-    """Remove diacritic marks from a Unicode string."""
-    return unicodedata.normalize('NFD', s).encode('ascii', 'ignore').decode('utf-8')
 from typing import Optional
 from urllib.parse import parse_qs, unquote, urlparse
+
+
+def strip_diacritics(s: str) -> str:
+    """Remove diacritic marks from a Unicode string, mapping Vietnamese đ/Đ to d/D."""
+    s = s.replace("đ", "d").replace("Đ", "D")
+    return unicodedata.normalize("NFD", s).encode("ascii", "ignore").decode("utf-8")
 
 # Canonical model list
 OFFICIAL_MODELS = [
@@ -74,30 +76,25 @@ SERIES_SUFFIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# CTA button intent patterns
+# CTA button intent patterns (stored without diacritics; input text is normalized before matching)
 CTA_RAQ_PATTERNS = [
-    r"yêu\s*cầu\s*báo\s*giá",
-    r"nhận\s*báo\s*giá",
-    r"báo\s*giá\s*ngay",
-    r"báo\s*giá",
+    r"yeu\s*cau\s*bao\s*gia",
+    r"nhan\s*bao\s*gia",
+    r"bao\s*gia\s*ngay",
+    r"bao\s*gia",
     r"request\s*(?:a\s*)?quote",
     r"get\s*(?:a\s*)?quote",
     r"quote",
 ]
 
 CTA_TD_PATTERNS = [
-    r"đăng\s*ký\s*lái\s*thử",
-    r"đặt\s*lịch\s*lái\s*thử",
-    r"lái\s*thử\s*ngay",
-    r"lái\s*thử",
+    r"dang\s*ky\s*lai\s*thu",
+    r"dat\s*lich\s*lai\s*thu",
+    r"lai\s*thu\s*ngay",
+    r"lai\s*thu",
     r"test\s*drive",
     r"book\s*(?:a\s*)?test\s*drive",
 ]
-
-
-# Normalized pattern lists without diacritics for robust matching
-CTA_RAQ_PATTERNS_NORMALIZED = [strip_diacritics(p) for p in CTA_RAQ_PATTERNS]
-CTA_TD_PATTERNS_NORMALIZED = [strip_diacritics(p) for p in CTA_TD_PATTERNS]
 
 def resolve_series(placement_name: str) -> tuple[Optional[str], Optional[str]]:
     """
@@ -132,8 +129,8 @@ def detect_campaign_type(name: str) -> str:
     """
     Determines if campaign/placement is RAQ or TD. Defaults to RAQ.
     """
-    lower = name.lower()
-    if "_td" in lower or "-td" in lower or "test_drive" in lower or "testdrive" in lower or "lái thử" in lower or "lai thu" in lower:
+    lower = strip_diacritics(name.lower())
+    if "_td" in lower or "-td" in lower or "test_drive" in lower or "testdrive" in lower or "lai thu" in lower:
         return "TD"
     return "RAQ"
 
@@ -158,21 +155,29 @@ def detect_target_model(name: str) -> str:
     return "Ranger"  # Default fallback
 
 
+def has_cta_match(text: str, campaign_type: str) -> bool:
+    """Return True if text contains a CTA matching campaign_type ('RAQ' or 'TD'), ignoring diacritics and case."""
+    if not text:
+        return False
+    normalized = strip_diacritics(text).lower()
+    patterns = CTA_RAQ_PATTERNS if campaign_type.upper() == "RAQ" else CTA_TD_PATTERNS
+    return any(re.search(pat, normalized, re.IGNORECASE) for pat in patterns)
+
+
 def classify_cta_intent(text: str) -> Optional[str]:
     """
-    Classify CTA text as 'RAQ', 'TD', or None.
+    Classify CTA text as 'RAQ', 'TD', or None, ignoring diacritics and case.
     """
     if not text:
         return None
-    cleaned = text.strip().lower()
-    normalized = strip_diacritics(cleaned)
+    normalized = strip_diacritics(text.strip()).lower()
 
-    for pat in CTA_RAQ_PATTERNS_NORMALIZED:
-        if re.search(pat, normalized):
+    for pat in CTA_RAQ_PATTERNS:
+        if re.search(pat, normalized, re.IGNORECASE):
             return "RAQ"
 
-    for pat in CTA_TD_PATTERNS_NORMALIZED:
-        if re.search(pat, normalized):
+    for pat in CTA_TD_PATTERNS:
+        if re.search(pat, normalized, re.IGNORECASE):
             return "TD"
 
     return None

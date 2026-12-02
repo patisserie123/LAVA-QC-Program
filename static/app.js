@@ -75,15 +75,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const campaignsTree = document.getElementById('campaigns-tree');
   const btnRefreshCampaigns = document.getElementById('btn-refresh-campaigns');
 
-  // Chat Drawer Elements
-  const btnToggleChat = document.getElementById('btn-toggle-chat');
-  const btnCloseChat = document.getElementById('btn-close-chat');
-  const chatDrawer = document.getElementById('chat-drawer');
-  const chatForm = document.getElementById('chat-form');
-  const chatInput = document.getElementById('chat-input');
-  const chatMessages = document.getElementById('chat-messages');
-  const chatCampaignSelect = document.getElementById('chat-campaign-select');
-
   // Modals
   const modalSummary = document.getElementById('modal-summary');
   const modalSummaryContent = document.getElementById('modal-summary-content');
@@ -91,8 +82,60 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnCloseModal = document.getElementById('btn-close-modal');
   const btnDismissModal = document.getElementById('btn-dismiss-modal');
   const btnCopySummary = document.getElementById('btn-copy-summary');
-  const geminiPromptModal = document.getElementById('gemini-prompt-modal');
-  const geminiPromptClose = document.getElementById('gemini-prompt-close');
+
+  // OCR Error Modal Elements
+  const ocrErrorModal = document.getElementById('ocr-error-modal');
+  const ocrErrorContext = document.getElementById('ocr-error-context');
+  const ocrErrorExplanation = document.getElementById('ocr-error-explanation');
+  const ocrErrorDetailBox = document.getElementById('ocr-error-detail-box');
+  const ocrGeminiKeySection = document.getElementById('ocr-gemini-key-section');
+  const ocrGeminiKeyInput = document.getElementById('ocr-gemini-key-input');
+  const btnToggleOcrKeyVis = document.getElementById('btn-toggle-ocr-key-vis');
+  const ocrGeminiKeyStatus = document.getElementById('ocr-gemini-key-status');
+  const btnIgnoreOcrError = document.getElementById('btn-ignore-ocr-error');
+  const btnCloseOcrModal = document.getElementById('btn-close-ocr-modal');
+  const btnSaveOcrGeminiKey = document.getElementById('btn-save-ocr-gemini-key');
+
+  // Gemini API Key Settings Modal Elements
+  const btnGeminiApiKey = document.getElementById('btn-gemini-api-key');
+  const geminiApiKeyModal = document.getElementById('gemini-api-key-modal');
+  const btnCloseGeminiKeyModal = document.getElementById('btn-close-gemini-key-modal');
+  const btnCancelGeminiKeyModal = document.getElementById('btn-cancel-gemini-key-modal');
+  const btnSaveGeminiKeyModal = document.getElementById('btn-save-gemini-key-modal');
+  const geminiKeyFirstOpenBanner = document.getElementById('gemini-key-first-open-banner');
+  const currentGeminiKeyDisplay = document.getElementById('current-gemini-key-display');
+  const btnToggleCurrentKeyVis = document.getElementById('btn-toggle-current-key-vis');
+  const btnDeleteGeminiKey = document.getElementById('btn-delete-gemini-key');
+  const newGeminiKeyInput = document.getElementById('new-gemini-key-input');
+  const btnToggleNewKeyVis = document.getElementById('btn-toggle-new-key-vis');
+  const geminiKeyModalStatus = document.getElementById('gemini-key-modal-status');
+  let pendingFirstOpenAck = false;
+
+  function getOrCreateDeviceId() {
+    let deviceId = localStorage.getItem('qc_device_id');
+    if (!deviceId) {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        deviceId = window.crypto.randomUUID();
+      } else {
+        deviceId = 'dev-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      }
+      localStorage.setItem('qc_device_id', deviceId);
+    }
+    return deviceId;
+  }
+
+  function wireVisibilityToggle(btn, input) {
+    if (!btn || !input) return;
+    btn.addEventListener('click', () => {
+      if (input.type === 'password') {
+        input.type = 'text';
+        btn.textContent = 'Hide';
+      } else {
+        input.type = 'password';
+        btn.textContent = 'Show';
+      }
+    });
+  }
 
   // State
   let stagedPath = null;
@@ -101,6 +144,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentReportJson = null;
   let eventSource = null;
   let auditStats = { total: 0, completed: 0, passed: 0, failed: 0 };
+  let ocrErrorPopupShownForRun = false;
 
   // ─────────────────────────────────────────────────────────────
   // 1. FILE UPLOAD & DROPZONE
@@ -225,6 +269,325 @@ document.addEventListener('DOMContentLoaded', () => {
     liveVerdictBadge.textContent = 'RUNNING';
     reportActions.style.display = 'none';
     auditStats = { total: 0, completed: 0, passed: 0, failed: 0 };
+    ocrErrorPopupShownForRun = false;
+  }
+
+  function detectOcrFailure(p) {
+    if (!p) return null;
+    const creatives = p.creatives || [];
+    for (const c of creatives) {
+      if (c.ocr_status === 'failed') {
+        return {
+          placementId: p.placement_id,
+          creativeId: c.creative_id,
+          error: c.ocr_error || '',
+          errorCode: c.ocr_error_code || '',
+        };
+      }
+    }
+    const failures = p.failures || [];
+    const ocrFailMsg = failures.find((f) => f.includes('OCR infrastructure failed'));
+    if (ocrFailMsg) {
+      return {
+        placementId: p.placement_id,
+        creativeId: 1,
+        error: '',
+        errorCode: '',
+      };
+    }
+    return null;
+  }
+
+  function isGeminiApiKeyError(errText, selectedBackend) {
+    const lower = (errText || '').toLowerCase();
+    if (
+      lower.includes('gemini_api_key') ||
+      lower.includes('api_key_invalid') ||
+      lower.includes('api key not valid') ||
+      lower.includes('api key is required') ||
+      (lower.includes('gemini') && lower.includes('api key'))
+    ) {
+      return true;
+    }
+    if (selectedBackend === 'gemini' && (lower.includes('key') || lower.includes('credential') || lower.includes('unauthenticated'))) {
+      return true;
+    }
+    return false;
+  }
+
+  function showOcrErrorModal(failureInfo) {
+    if (!ocrErrorModal || ocrErrorPopupShownForRun) return;
+    ocrErrorPopupShownForRun = true;
+
+    const selectedBackend = ocrBackendSelect ? ocrBackendSelect.value : 'auto';
+    const errText = (failureInfo && failureInfo.error) ? failureInfo.error : '';
+    const errCode = (failureInfo && failureInfo.errorCode) ? failureInfo.errorCode : '';
+    const isGeminiKeyIssue = errCode
+      ? errCode === 'authentication_failed'
+      : isGeminiApiKeyError(errText, selectedBackend);
+
+    ocrErrorContext.textContent = `Placement ${failureInfo.placementId} — Creative ${failureInfo.creativeId}: OCR infrastructure failed. This creative cannot be evaluated for CTA compliance.`;
+
+    if (isGeminiKeyIssue) {
+      ocrErrorExplanation.textContent =
+        'Why this occurred: Gemini Vision was selected for OCR, but no valid Gemini API key is configured. Without an API key, Gemini Vision cannot extract banner text to verify CTA compliance. You can enter a Gemini API key below, or click Ignore to continue.';
+    } else if (errCode === 'transient_unavailable') {
+      ocrErrorExplanation.textContent =
+        'Why this occurred: Gemini Vision is temporarily overloaded or unavailable. Try again shortly, or switch the OCR engine to Apple Vision or EasyOCR.';
+    } else if (errCode === 'quota_exceeded') {
+      ocrErrorExplanation.textContent =
+        'Why this occurred: Gemini Vision API quota or rate limit was exceeded. Check your Google AI quota or switch the OCR engine to Apple Vision or EasyOCR.';
+    } else if (errCode === 'permission_denied') {
+      ocrErrorExplanation.textContent =
+        'Why this occurred: The configured Gemini API credentials do not have permission to access the requested model or API. Check your project permissions or switch OCR engines.';
+    } else if (errText) {
+      ocrErrorExplanation.textContent =
+        'Why this occurred: The OCR engine encountered an error while reading text from the banner screenshot, so CTA compliance could not be evaluated. You can click Ignore to continue.';
+    } else {
+      ocrErrorExplanation.textContent =
+        'Why this occurred: The OCR engine failed to process the banner screenshot, so CTA compliance could not be evaluated. You can click Ignore to continue.';
+    }
+
+    if (errText) {
+      ocrErrorDetailBox.textContent = `Error detail: ${errText}`;
+      ocrErrorDetailBox.style.display = 'block';
+    } else {
+      ocrErrorDetailBox.style.display = 'none';
+    }
+
+    if (isGeminiKeyIssue) {
+      ocrGeminiKeySection.style.display = 'flex';
+      btnSaveOcrGeminiKey.style.display = 'inline-flex';
+      ocrGeminiKeyInput.value = '';
+      ocrGeminiKeyInput.type = 'password';
+      btnToggleOcrKeyVis.textContent = 'Show';
+      ocrGeminiKeyStatus.style.display = 'none';
+    } else {
+      ocrGeminiKeySection.style.display = 'none';
+      btnSaveOcrGeminiKey.style.display = 'none';
+    }
+
+    ocrErrorModal.style.display = 'flex';
+  }
+
+  function closeOcrErrorModal() {
+    if (ocrErrorModal) ocrErrorModal.style.display = 'none';
+  }
+
+  if (btnIgnoreOcrError) btnIgnoreOcrError.addEventListener('click', closeOcrErrorModal);
+  if (btnCloseOcrModal) btnCloseOcrModal.addEventListener('click', closeOcrErrorModal);
+
+  wireVisibilityToggle(btnToggleOcrKeyVis, ocrGeminiKeyInput);
+  wireVisibilityToggle(btnToggleCurrentKeyVis, currentGeminiKeyDisplay);
+  wireVisibilityToggle(btnToggleNewKeyVis, newGeminiKeyInput);
+
+  function populateGeminiKeyModal(data, isFirstOpen) {
+    const hasKey = Boolean(data && data.configured && data.api_key);
+    if (currentGeminiKeyDisplay) {
+      currentGeminiKeyDisplay.value = hasKey ? data.api_key : '';
+      currentGeminiKeyDisplay.type = hasKey ? 'password' : 'text';
+    }
+    if (btnToggleCurrentKeyVis) {
+      btnToggleCurrentKeyVis.textContent = 'Show';
+      btnToggleCurrentKeyVis.disabled = !hasKey;
+    }
+    if (btnDeleteGeminiKey) {
+      btnDeleteGeminiKey.disabled = !hasKey;
+    }
+    if (newGeminiKeyInput) {
+      newGeminiKeyInput.value = '';
+      newGeminiKeyInput.type = 'password';
+    }
+    if (btnToggleNewKeyVis) {
+      btnToggleNewKeyVis.textContent = 'Show';
+    }
+    if (geminiKeyModalStatus) {
+      geminiKeyModalStatus.style.display = 'none';
+    }
+    if (geminiKeyFirstOpenBanner) {
+      geminiKeyFirstOpenBanner.style.display = isFirstOpen ? 'block' : 'none';
+    }
+    if (btnCancelGeminiKeyModal) {
+      btnCancelGeminiKeyModal.textContent = (isFirstOpen && hasKey) ? 'Keep Current' : 'Close';
+    }
+    pendingFirstOpenAck = Boolean(isFirstOpen);
+    if (geminiApiKeyModal) {
+      geminiApiKeyModal.style.display = 'flex';
+    }
+  }
+
+  async function openGeminiKeyModal({ isFirstOpen = false, prefetchedData = null } = {}) {
+    try {
+      const data = prefetchedData || await fetch(
+        `/api/config/gemini-key?device_id=${encodeURIComponent(getOrCreateDeviceId())}`
+      ).then((r) => r.json());
+      populateGeminiKeyModal(data, isFirstOpen);
+    } catch (err) {
+      console.error('Failed to load Gemini API key status:', err);
+      populateGeminiKeyModal({ configured: false, api_key: '' }, isFirstOpen);
+    }
+  }
+
+  async function closeGeminiKeyModal() {
+    if (geminiApiKeyModal) geminiApiKeyModal.style.display = 'none';
+    if (pendingFirstOpenAck) {
+      pendingFirstOpenAck = false;
+      try {
+        await fetch('/api/config/device-ack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ device_id: getOrCreateDeviceId() }),
+        });
+      } catch (err) {
+        console.error('Failed to acknowledge device:', err);
+      }
+    }
+  }
+
+  if (btnGeminiApiKey) {
+    btnGeminiApiKey.addEventListener('click', () => openGeminiKeyModal({ isFirstOpen: false }));
+  }
+  if (btnCloseGeminiKeyModal) btnCloseGeminiKeyModal.addEventListener('click', closeGeminiKeyModal);
+  if (btnCancelGeminiKeyModal) btnCancelGeminiKeyModal.addEventListener('click', closeGeminiKeyModal);
+
+  if (btnSaveGeminiKeyModal) {
+    btnSaveGeminiKeyModal.addEventListener('click', async () => {
+      const key = (newGeminiKeyInput && newGeminiKeyInput.value ? newGeminiKeyInput.value : '').trim();
+      if (!key) {
+        geminiKeyModalStatus.textContent = 'Please enter a Gemini API key.';
+        geminiKeyModalStatus.style.color = 'var(--danger)';
+        geminiKeyModalStatus.style.display = 'block';
+        return;
+      }
+
+      btnSaveGeminiKeyModal.disabled = true;
+      btnSaveGeminiKeyModal.textContent = 'Saving...';
+      try {
+        const res = await fetch('/api/config/gemini-key', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ api_key: key, device_id: getOrCreateDeviceId() }),
+        });
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || 'Failed to save API key');
+        }
+        pendingFirstOpenAck = false;
+        if (currentGeminiKeyDisplay) {
+          currentGeminiKeyDisplay.value = key;
+          currentGeminiKeyDisplay.type = 'password';
+        }
+        if (btnToggleCurrentKeyVis) {
+          btnToggleCurrentKeyVis.textContent = 'Show';
+          btnToggleCurrentKeyVis.disabled = false;
+        }
+        if (btnDeleteGeminiKey) {
+          btnDeleteGeminiKey.disabled = false;
+        }
+        if (newGeminiKeyInput) newGeminiKeyInput.value = '';
+        geminiKeyModalStatus.textContent = 'API key saved permanently!';
+        geminiKeyModalStatus.style.color = 'var(--success)';
+        geminiKeyModalStatus.style.display = 'block';
+        setTimeout(() => {
+          closeGeminiKeyModal();
+        }, 600);
+      } catch (err) {
+        geminiKeyModalStatus.textContent = err.message;
+        geminiKeyModalStatus.style.color = 'var(--danger)';
+        geminiKeyModalStatus.style.display = 'block';
+      } finally {
+        btnSaveGeminiKeyModal.disabled = false;
+        btnSaveGeminiKeyModal.textContent = 'Save API Key';
+      }
+    });
+  }
+
+  if (btnDeleteGeminiKey) {
+    btnDeleteGeminiKey.addEventListener('click', async () => {
+      btnDeleteGeminiKey.disabled = true;
+      btnDeleteGeminiKey.textContent = 'Deleting...';
+      try {
+        const res = await fetch('/api/config/gemini-key', { method: 'DELETE' });
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || 'Failed to delete API key');
+        }
+        if (currentGeminiKeyDisplay) {
+          currentGeminiKeyDisplay.value = '';
+          currentGeminiKeyDisplay.type = 'text';
+        }
+        if (btnToggleCurrentKeyVis) {
+          btnToggleCurrentKeyVis.textContent = 'Show';
+          btnToggleCurrentKeyVis.disabled = true;
+        }
+        if (geminiKeyModalStatus) {
+          geminiKeyModalStatus.textContent = 'API key deleted.';
+          geminiKeyModalStatus.style.color = 'var(--success)';
+          geminiKeyModalStatus.style.display = 'block';
+        }
+      } catch (err) {
+        if (geminiKeyModalStatus) {
+          geminiKeyModalStatus.textContent = err.message;
+          geminiKeyModalStatus.style.color = 'var(--danger)';
+          geminiKeyModalStatus.style.display = 'block';
+        }
+        btnDeleteGeminiKey.disabled = false;
+      } finally {
+        btnDeleteGeminiKey.textContent = 'Delete';
+      }
+    });
+  }
+
+  async function checkDeviceGeminiKeyOnOpen() {
+    try {
+      const res = await fetch(`/api/config/gemini-key?device_id=${encodeURIComponent(getOrCreateDeviceId())}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.needs_prompt) {
+        await openGeminiKeyModal({ isFirstOpen: true, prefetchedData: data });
+      }
+    } catch (err) {
+      console.error('Device Gemini key check failed:', err);
+    }
+  }
+
+  if (btnSaveOcrGeminiKey) {
+    btnSaveOcrGeminiKey.addEventListener('click', async () => {
+      const key = (ocrGeminiKeyInput.value || '').trim();
+      if (!key) {
+        ocrGeminiKeyStatus.textContent = 'Please enter a Gemini API key.';
+        ocrGeminiKeyStatus.style.color = 'var(--danger)';
+        ocrGeminiKeyStatus.style.display = 'block';
+        return;
+      }
+
+      btnSaveOcrGeminiKey.disabled = true;
+      btnSaveOcrGeminiKey.textContent = 'Saving...';
+      try {
+        const res = await fetch('/api/config/gemini-key', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ api_key: key, device_id: getOrCreateDeviceId() }),
+        });
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || 'Failed to save API key');
+        }
+        ocrGeminiKeyStatus.textContent = 'API key saved! Continuing...';
+        ocrGeminiKeyStatus.style.color = 'var(--success)';
+        ocrGeminiKeyStatus.style.display = 'block';
+        setTimeout(() => {
+          closeOcrErrorModal();
+        }, 500);
+      } catch (err) {
+        ocrGeminiKeyStatus.textContent = err.message;
+        ocrGeminiKeyStatus.style.color = 'var(--danger)';
+        ocrGeminiKeyStatus.style.display = 'block';
+      } finally {
+        btnSaveOcrGeminiKey.disabled = false;
+        btnSaveOcrGeminiKey.textContent = 'Save API Key & Continue';
+      }
+    });
   }
 
   function startSSEStream(jobId) {
@@ -247,6 +610,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
       renderPlacementRow(p);
       updateProgress();
+
+      const ocrFailure = detectOcrFailure(p);
+      if (ocrFailure) {
+        showOcrErrorModal(ocrFailure);
+      }
     });
 
     eventSource.addEventListener('complete', (e) => {
@@ -439,6 +807,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
       liveSection.style.display = 'block';
       liveSection.scrollIntoView({ behavior: 'smooth' });
+
+      const ocrFailure = detectOcrFailure(p);
+      if (ocrFailure) {
+        showOcrErrorModal(ocrFailure);
+      }
     } catch (err) {
       clearInterval(progressTimer);
       tagTestStatus.textContent = `Failed: ${err.message}`;
@@ -464,15 +837,6 @@ document.addEventListener('DOMContentLoaded', () => {
         campaignsTree.innerHTML = '<div class="empty-state">No campaigns audited yet. Upload a media plan above to begin.</div>';
         return;
       }
-
-      // Populate Chat Context selector
-      chatCampaignSelect.innerHTML = '<option value="">(All Campaigns)</option>';
-      campaigns.forEach((c) => {
-        const opt = document.createElement('option');
-        opt.value = c.campaign_id;
-        opt.textContent = `${c.campaign_name} (${c.campaign_id})`;
-        chatCampaignSelect.appendChild(opt);
-      });
 
       campaignsTree.innerHTML = '';
       for (const camp of campaigns) {
@@ -676,9 +1040,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   btnCloseModal.addEventListener('click', () => (modalSummary.style.display = 'none'));
   btnDismissModal.addEventListener('click', () => (modalSummary.style.display = 'none'));
-  if (geminiPromptClose && geminiPromptModal) {
-    geminiPromptClose.addEventListener('click', () => (geminiPromptModal.style.display = 'none'));
-  }
 
   btnCopySummary.addEventListener('click', () => {
     navigator.clipboard.writeText(currentSummaryMd);
@@ -686,58 +1047,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => (btnCopySummary.textContent = 'Copy Markdown'), 2000);
   });
 
-  // ─────────────────────────────────────────────────────────────
-  // 5. OPTIONAL COLLAPSIBLE AI CHAT DRAWER
-  // ─────────────────────────────────────────────────────────────
-
-  btnToggleChat.addEventListener('click', () => chatDrawer.classList.toggle('open'));
-  btnCloseChat.addEventListener('click', () => chatDrawer.classList.remove('open'));
-
-  chatForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const message = chatInput.value.trim();
-    if (!message) return;
-
-    // Append user message
-    const userBubble = document.createElement('div');
-    userBubble.className = 'chat-bubble user';
-    userBubble.textContent = message;
-    chatMessages.appendChild(userBubble);
-    chatInput.value = '';
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-
-    // Loading bubble
-    const aiBubble = document.createElement('div');
-    aiBubble.className = 'chat-bubble ai';
-    aiBubble.textContent = 'Thinking...';
-    chatMessages.appendChild(aiBubble);
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-
-    try {
-      const selectedCampaign = chatCampaignSelect.value ? parseInt(chatCampaignSelect.value) : null;
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: message,
-          campaign_id: selectedCampaign,
-        }),
-      });
-      const data = await res.json();
-      // If Gemini not configured, show prompt modal
-      if (data.configured === false) {
-        if (geminiPromptModal) geminiPromptModal.style.display = 'flex';
-        // Show the brief reply still
-        aiBubble.innerHTML = data.reply.replace(/\n/g, '<br>');
-      } else {
-        aiBubble.innerHTML = data.reply.replace(/\n/g, '<br>');
-      }
-    } catch (err) {
-      aiBubble.textContent = `Error: ${err.message}`;
-    }
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-  });
-
   // Initial load
   loadCampaignsTree();
+  checkDeviceGeminiKeyOnOpen();
 });

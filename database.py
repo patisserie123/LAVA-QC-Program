@@ -54,6 +54,12 @@ def init_db(db_path: Path | str = DB_FILE) -> None:
             FOREIGN KEY (campaign_id) REFERENCES campaigns(campaign_id) ON DELETE CASCADE,
             FOREIGN KEY (check_id) REFERENCES checks(check_id) ON DELETE SET NULL
         );
+
+        CREATE TABLE IF NOT EXISTS known_devices (
+            device_id   TEXT PRIMARY KEY,
+            first_seen  TEXT NOT NULL,
+            last_seen   TEXT NOT NULL
+        );
         """)
     conn.close()
 
@@ -159,3 +165,32 @@ def get_campaign_history(campaign_id: int, db_path: Path | str = DB_FILE) -> lis
     """, (campaign_id,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def is_known_device(device_id: str, db_path: Optional[Path | str] = None) -> bool:
+    """Return True if the given device_id has already been registered."""
+    cleaned = (device_id or "").strip()
+    if not cleaned:
+        return False
+    conn = get_connection(db_path or DB_FILE)
+    row = conn.execute(
+        "SELECT 1 FROM known_devices WHERE device_id = ?;",
+        (cleaned,),
+    ).fetchone()
+    conn.close()
+    return row is not None
+
+
+def register_device(device_id: str, db_path: Optional[Path | str] = None) -> None:
+    """Record or update a device_id in known_devices."""
+    cleaned = (device_id or "").strip()
+    if not cleaned:
+        return
+    conn = get_connection(db_path or DB_FILE)
+    with conn:
+        conn.execute("""
+            INSERT INTO known_devices (device_id, first_seen, last_seen)
+            VALUES (?, datetime('now'), datetime('now'))
+            ON CONFLICT(device_id) DO UPDATE SET last_seen = datetime('now');
+        """, (cleaned,))
+    conn.close()

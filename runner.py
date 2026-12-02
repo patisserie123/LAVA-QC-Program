@@ -4,7 +4,7 @@ runner.py
 Playwright Browser Execution Engine.
 Features:
   - 1 persistent browser instance, isolated ephemeral BrowserContexts
-  - Adaptive Sampler: stops after 8 consecutive identical loads, hard cap 50
+  - Fixed Sampler: runs 20 impressions per placement
   - pHash Stabilization with 15s safety timeout
   - Per-impression brand safety (fw.adsafe) beacon capture
   - Click redirect simulation / resolution
@@ -37,13 +37,12 @@ from reporter.template import Creative, Placement
 
 logger = logging.getLogger(__name__)
 
-PHASH_THRESHOLD = 10  # Hamming distance to consider two creative frames identical
+PHASH_THRESHOLD = 10  # Hamming distance to consider two creative impressions the same creative
+ANIMATION_STABLE_THRESHOLD = 2  # Tighter pHash distance to detect when animation has truly settled
 ANIMATION_INTERVAL = 1.5  # Seconds between frames when checking animation
-ANIMATION_MAX_TIMEOUT = 15.0  # Max seconds before stopping animation stabilization
-MAX_ADAPTIVE_CONSECUTIVE = 8  # Stop after 8 impressions without new creative
-MAX_INITIAL_DISCOVERY_IMPRESSIONS = 8  # Bounded initial discovery ceiling when 0 creatives found
-HARD_CAP_IMPRESSIONS = 50  # Hard cap for rotation sampling
-SOFT_PLACEMENT_BUDGET = 150.0  # Soft budget (s) to return discovered creatives before hard timeout
+ANIMATION_MAX_TIMEOUT = 20.0  # Max seconds before stopping animation stabilization
+IMPRESSIONS_PER_PLACEMENT = 20  # Fixed number of impressions to run per placement
+SOFT_PLACEMENT_BUDGET = 250.0  # Soft budget (s) to return discovered creatives before hard timeout
 OPERATION_TIMEOUT_MS = 3000  # Default ms for selector wait
 
 
@@ -235,7 +234,7 @@ async def capture_creative_frames(
             if img is None or is_blank_or_solid_image(img):
                 continue
             curr_hash = imagehash.phash(img)
-            if abs(curr_hash - last_hash) <= PHASH_THRESHOLD:
+            if abs(curr_hash - last_hash) <= ANIMATION_STABLE_THRESHOLD:
                 stable_count += 1
                 if stable_count >= 3:
                     if capture_info is not None:
@@ -328,40 +327,28 @@ async def resolve_click_target(page: Page, banner_elem, frame=None) -> Optional[
     return None
 
 
-def _should_stop_sampling(
-    discovered: list[dict],
-    total_impressions: int,
-    impressions_without_new_creative: int,
-    placement_id: int,
-    metrics: dict[str, Any],
-) -> bool:
-    """Evaluates whether adaptive sampling or bounded initial discovery should stop."""
-    if len(discovered) == 0:
-        if total_impressions >= MAX_INITIAL_DISCOVERY_IMPRESSIONS:
-            logger.warning(
-                "Placement %s failed initial discovery after %d impressions "
-                "(nav_err=%d, ad_req=%d, ad_req_fail=%d, render_fail=%d, capture_fail=%d)",
-                placement_id,
-                total_impressions,
-                metrics["navigation_failures"],
-                metrics["ad_requests_sent"],
-                metrics["ad_requests_failed"],
-                metrics["render_failures"],
-                metrics["capture_failures"],
-            )
-            metrics["termination_reason"] = "initial_discovery_exhausted"
-            return True
-    else:
-        if impressions_without_new_creative >= MAX_ADAPTIVE_CONSECUTIVE:
-            logger.info(
-                "Placement %s completed adaptive sampling: %d creatives discovered in %d impressions",
-                placement_id,
-                len(discovered),
-                total_impressions,
-            )
-            metrics["termination_reason"] = "adaptive_sampling_completed"
-            return True
-    return False
+async def _extract_ocr_and_cta(
+    image_bytes: Optional[bytes],
+    ocr_backend: str,
+) -> tuple[list[str], str, Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Run OCR on creative bytes and extract CTA text/intent."""
+    ocr_result = await run_ocr_async(image_bytes, backend=ocr_backend) if image_bytes else None
+    if ocr_result is None:
+        return [], "no_text", None, None, None, None
+    if not ocr_result.success:
+        return [], "failed", ocr_result.error, getattr(ocr_result, "error_code", None), None, None
+
+    extracted_texts = ocr_result.texts or []
+    ocr_status = "success" if extracted_texts else "no_text"
+    cta_text = None
+    cta_intent = None
+    for txt in extracted_texts:
+        intent = classify_cta_intent(txt)
+        if intent:
+            cta_text = txt
+            cta_intent = intent
+            break
+    return extracted_texts, ocr_status, None, None, cta_text, cta_intent
 
 
 async def audit_single_placement(
@@ -377,7 +364,7 @@ async def audit_single_placement(
     ocr_backend: str = "auto",
 ) -> tuple[list[Creative], Optional[str]]:
     """
-    Executes the ad tag through Playwright with adaptive sampling.
+    Executes the ad tag through Playwright for a fixed number of impressions.
     Uses 1 persistent BrowserContext & Page per placement, reloading the tab
     like a real user to benefit from warm HTTP connections and browser caching.
     Returns (discovered_creatives, error_message).
@@ -390,10 +377,7 @@ async def audit_single_placement(
     browser = await BrowserManager.get_browser()
 
     discovered: list[dict] = []
-    consecutive_same_count = 0
     total_impressions = 0
-    last_creative_idx = -1
-    impressions_without_new_creative = 0
     placement_start = time.time()
     last_discovery_time = placement_start
     last_discovery_imp = 0
@@ -415,7 +399,7 @@ async def audit_single_placement(
         "animation_timeouts": 0,
         "stabilisation_durations": [],
         "duplicate_creatives": 0,
-        "termination_reason": "hard_cap_reached",
+        "termination_reason": "completed",
         "outcome": "NO_CREATIVE_DISCOVERED",
     }
 
@@ -453,7 +437,7 @@ async def audit_single_placement(
     page.on("requestfailed", on_request_failed)
 
     try:
-        for impression_num in range(1, HARD_CAP_IMPRESSIONS + 1):
+        for impression_num in range(1, IMPRESSIONS_PER_PLACEMENT + 1):
             if len(discovered) > 0 and (time.time() - placement_start) >= SOFT_PLACEMENT_BUDGET:
                 logger.info(
                     "Placement %s reached soft time budget (%.1fs); returning %d discovered creatives",
@@ -489,13 +473,10 @@ async def audit_single_placement(
                     if total_impressions == 1:
                         metrics["termination_reason"] = "first_impression_load_failed"
                         return [], "Check 1 (Load): The banner did not load (no active iframe or container found)."
-                    impressions_without_new_creative += 1
                     logger.info(
-                        "Placement %s | Impression %d | RenderFail | Discovered: %d | Streak: %d",
-                        placement_id, total_impressions, len(discovered), impressions_without_new_creative,
+                        "Placement %s | Impression %d/%d | RenderFail | Discovered: %d",
+                        placement_id, total_impressions, IMPRESSIONS_PER_PLACEMENT, len(discovered),
                     )
-                    if _should_stop_sampling(discovered, total_impressions, impressions_without_new_creative, placement_id, metrics):
-                        break
                     continue
 
             metrics["iframe_count"] = max(metrics["iframe_count"], max(0, len(page.frames) - 1))
@@ -523,13 +504,10 @@ async def audit_single_placement(
 
             if final_img is None or is_blank_or_solid_image(final_img):
                 metrics["capture_failures"] += 1
-                impressions_without_new_creative += 1
                 logger.info(
-                    "Placement %s | Impression %d | CaptureFail | Discovered: %d | Streak: %d",
-                    placement_id, total_impressions, len(discovered), impressions_without_new_creative,
+                    "Placement %s | Impression %d/%d | CaptureFail | Discovered: %d",
+                    placement_id, total_impressions, IMPRESSIONS_PER_PLACEMENT, len(discovered),
                 )
-                if _should_stop_sampling(discovered, total_impressions, impressions_without_new_creative, placement_id, metrics):
-                    break
                 continue
 
             final_hash = imagehash.phash(final_img)
@@ -562,41 +540,42 @@ async def audit_single_placement(
                         break
 
             curr_stab = capture_info.get("stabilisation_duration", 0.0)
+            curr_timed_out = bool(capture_info.get("animation_timed_out", False))
             if matched_idx >= 0:
                 # Existing creative
                 metrics["duplicate_creatives"] += 1
-                impressions_without_new_creative += 1
                 discovered[matched_idx]["impressions_count"] += 1
-                if curr_stab > discovered[matched_idx].get("stabilisation_duration", 0.0):
+                prev_timed_out = bool(discovered[matched_idx].get("animation_timed_out", False))
+                prev_stab = discovered[matched_idx].get("stabilisation_duration", 0.0)
+                better_settled = (prev_timed_out and not curr_timed_out) or (
+                    prev_timed_out == curr_timed_out and curr_stab > prev_stab
+                )
+                screenshot_updated = False
+                if better_settled and final_bytes:
                     discovered[matched_idx]["screenshot_bytes"] = final_bytes
                     discovered[matched_idx]["hash"] = final_hash
                     discovered[matched_idx]["stabilisation_duration"] = curr_stab
+                    discovered[matched_idx]["animation_timed_out"] = curr_timed_out
+                    screenshot_updated = True
                 if adsafe_fired_this_impression:
                     discovered[matched_idx]["adsafe_hits"] += 1
                 if landing_url and not discovered[matched_idx]["landing_page_url"]:
                     discovered[matched_idx]["landing_page_url"] = landing_url
                     discovered[matched_idx]["landing_info"] = parse_landing_page(landing_url)
-                if discovered[matched_idx].get("ocr_status") == "failed" and final_bytes:
-                    retry_ocr = await run_ocr_async(final_bytes, backend=ocr_backend)
-                    if retry_ocr.success:
-                        discovered[matched_idx]["extracted_texts"] = retry_ocr.texts
-                        discovered[matched_idx]["ocr_status"] = "success" if retry_ocr.texts else "no_text"
-                        for txt in retry_ocr.texts:
-                            intent = classify_cta_intent(txt)
-                            if intent:
-                                discovered[matched_idx]["cta_text"] = txt
-                                discovered[matched_idx]["cta_intent"] = intent
-                                break
-
-                if matched_idx == last_creative_idx:
-                    consecutive_same_count += 1
-                else:
-                    consecutive_same_count = 1
-                    last_creative_idx = matched_idx
+                if (screenshot_updated or discovered[matched_idx].get("ocr_status") == "failed") and final_bytes:
+                    extracted_texts, ocr_status, ocr_error, ocr_error_code, cta_text, cta_intent = await _extract_ocr_and_cta(
+                        discovered[matched_idx]["screenshot_bytes"], ocr_backend
+                    )
+                    if ocr_status != "failed" or discovered[matched_idx].get("ocr_status") == "failed":
+                        discovered[matched_idx]["extracted_texts"] = extracted_texts
+                        discovered[matched_idx]["ocr_status"] = ocr_status
+                        discovered[matched_idx]["ocr_error"] = ocr_error
+                        discovered[matched_idx]["ocr_error_code"] = ocr_error_code
+                        discovered[matched_idx]["cta_text"] = cta_text
+                        discovered[matched_idx]["cta_intent"] = cta_intent
             else:
                 # New creative discovered!
                 new_creatives_this_impression = 1
-                impressions_without_new_creative = 0
                 now = time.time()
                 if len(discovered) == 0:
                     metrics["time_to_first_creative"] = {
@@ -618,29 +597,11 @@ async def audit_single_placement(
                 landing_info = parse_landing_page(landing_url)
 
                 # Run OCR once per newly discovered creative (offloaded to worker thread)
-                ocr_result = await run_ocr_async(final_bytes, backend=ocr_backend) if final_bytes else None
-                if ocr_result is None:
-                    extracted_texts = []
-                    ocr_status = "no_text"
-                elif not ocr_result.success:
-                    extracted_texts = []
-                    ocr_status = "failed"
-                    logger.warning("Placement %s | Creative %d | OCR failed: %s", placement_id, len(discovered) + 1, ocr_result.error)
-                elif ocr_result.texts:
-                    extracted_texts = ocr_result.texts
-                    ocr_status = "success"
-                else:
-                    extracted_texts = []
-                    ocr_status = "no_text"
-
-                cta_text = None
-                cta_intent = None
-                for txt in extracted_texts:
-                    intent = classify_cta_intent(txt)
-                    if intent:
-                        cta_text = txt
-                        cta_intent = intent
-                        break
+                extracted_texts, ocr_status, ocr_error, ocr_error_code, cta_text, cta_intent = await _extract_ocr_and_cta(
+                    final_bytes, ocr_backend
+                )
+                if ocr_status == "failed":
+                    logger.warning("Placement %s | Creative %d | OCR failed (%s): %s", placement_id, len(discovered) + 1, ocr_error_code or "unknown", ocr_error)
 
                 new_id = len(discovered) + 1
                 entry = {
@@ -655,21 +616,22 @@ async def audit_single_placement(
                     "cta_intent": cta_intent,
                     "extracted_texts": extracted_texts,
                     "ocr_status": ocr_status,
+                    "ocr_error": ocr_error,
+                    "ocr_error_code": ocr_error_code,
                     "screenshot_bytes": final_bytes,
                     "stabilisation_duration": curr_stab,
+                    "animation_timed_out": curr_timed_out,
                 }
                 discovered.append(entry)
                 metrics["discovered_creatives"] = len(discovered)
-                consecutive_same_count = 1
-                last_creative_idx = len(discovered) - 1
 
             logger.info(
-                "Placement %s | Impression %d | Discovered: %d | New: %d | Streak: %d | AdReqs: %d (fail=%d) | RenderFail: %d | CaptureFail: %d",
+                "Placement %s | Impression %d/%d | Discovered: %d | New: %d | AdReqs: %d (fail=%d) | RenderFail: %d | CaptureFail: %d",
                 placement_id,
                 total_impressions,
+                IMPRESSIONS_PER_PLACEMENT,
                 len(discovered),
                 new_creatives_this_impression,
-                impressions_without_new_creative,
                 metrics["ad_requests_sent"],
                 metrics["ad_requests_failed"],
                 metrics["render_failures"],
@@ -680,12 +642,9 @@ async def audit_single_placement(
                 on_progress({
                     "placement_id": placement_id,
                     "impression": impression_num,
+                    "total_impressions": IMPRESSIONS_PER_PLACEMENT,
                     "unique_creatives": len(discovered),
-                    "impressions_without_new": impressions_without_new_creative,
                 })
-
-            if _should_stop_sampling(discovered, total_impressions, impressions_without_new_creative, placement_id, metrics):
-                break
     finally:
         if len(discovered) > 0:
             metrics["outcome"] = "SUCCESS"
@@ -733,6 +692,8 @@ async def audit_single_placement(
             screenshot_path=rel_png,
             extracted_texts=d["extracted_texts"],
             ocr_status=d.get("ocr_status", "not_run"),
+            ocr_error=d.get("ocr_error"),
+            ocr_error_code=d.get("ocr_error_code"),
         )
         creatives.append(creative_obj)
 

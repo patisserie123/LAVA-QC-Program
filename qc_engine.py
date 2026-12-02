@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Optional
-from catalog import CTA_RAQ_PATTERNS, CTA_TD_PATTERNS
+from catalog import has_cta_match
 from reporter.template import Creative, Placement
 
 
@@ -68,10 +68,8 @@ def evaluate_placement_checks(
                 f"Expected a visible '{campaign_type}' CTA."
             )
         else:
-            full_ocr_text = " ".join(c.extracted_texts).lower()
-            patterns = CTA_RAQ_PATTERNS if campaign_type.upper() == "RAQ" else CTA_TD_PATTERNS
-            cta_found = any(re.search(pat, full_ocr_text) for pat in patterns)
-            if not cta_found:
+            full_ocr_text = " ".join(c.extracted_texts)
+            if not has_cta_match(full_ocr_text, campaign_type):
                 failures.append(
                     f"Check 4 (Text & CTA): Creative {c_id}: Banner text found but no '{campaign_type}' "
                     f"CTA detected. Extracted: {c.extracted_texts[:5]}"

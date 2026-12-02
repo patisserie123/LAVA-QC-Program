@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
-from catalog import CTA_RAQ_PATTERNS, CTA_TD_PATTERNS
+from catalog import has_cta_match
 
 
 # ──────────────────────────────────────────────
@@ -44,6 +44,8 @@ class Creative:
     extracted_texts: list[str] = field(default_factory=list)
     rotation_fraction: Optional[str] = None
     ocr_status: str = "not_run"
+    ocr_error: Optional[str] = None
+    ocr_error_code: Optional[str] = None
 
 
 @dataclass
@@ -136,10 +138,8 @@ def _creative_failures(c: Creative, target_model: str, campaign_type: str) -> li
     elif not c.extracted_texts:
         lines.append(f"No text was extracted from the banner. Expected a '{campaign_type}' CTA.")
     else:
-        import re
-        full_text = " ".join(c.extracted_texts).lower()
-        patterns = CTA_RAQ_PATTERNS if campaign_type.upper() == "RAQ" else CTA_TD_PATTERNS
-        if not any(re.search(pat, full_text) for pat in patterns):
+        full_text = " ".join(c.extracted_texts)
+        if not has_cta_match(full_text, campaign_type):
             lines.append(f"Banner text does not contain a '{campaign_type}' CTA.")
 
     # Check 5 — CTA intent

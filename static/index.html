@@ -20,6 +20,9 @@
       </div>
     </div>
     <div class="header-actions" style="display:flex;align-items:center;gap:12px;">
+      <button id="btn-gemini-api-key" type="button" class="btn btn-secondary" style="background:#2d3748;color:#fff;border:1px solid var(--border-color);padding:6px 12px;font-size:0.82rem;" title="View or change Gemini API Key">
+        🔑 API Key
+      </button>
       <div class="ocr-header-select" style="display:flex;align-items:center;gap:8px;">
         <label for="ocr-backend-select" style="color:#fff;font-weight:500;">OCR:</label>
         <select id="ocr-backend-select" class="btn btn-secondary" style="background:#2d3748;color:#fff;border:none;">
@@ -34,9 +37,6 @@
         </select>
         <span id="ocr-status-msg" style="color:#10b981;font-size:0.78rem;display:none;"></span>
       </div>
-      <button id="btn-toggle-chat" class="btn btn-secondary">
-        <span>💬</span> AI Chat
-      </button>
     </div>
   </header>
 
@@ -176,51 +176,6 @@
       </section>
 
     </main>
-
-      <!-- Gemini API Prompt Modal -->
-  <div id="gemini-prompt-modal" class="modal" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);justify-content:center;align-items:center;">
-    <div class="modal-content" style="background:#fff;padding:20px;border-radius:8px;max-width:400px;width:90%;">
-      <h2>Connect Gemini API</h2>
-      <p>To enable AI chat, add a <code>GEMINI_API_KEY</code> to the project's <code>.env</code> file.</p>
-      <p>Copy your API key below and add it to <code>.env</code> as:</p>
-      <pre>GEMINI_API_KEY=YOUR_KEY_HERE</pre>
-      <button id="gemini-prompt-close" class="btn btn-primary">Got it</button>
-    </div>
-  </div>
-
-    <aside id="chat-drawer" class="chat-drawer">
-      <div class="chat-header">
-        <div class="chat-title">
-          <span>💬</span>
-          <div>
-            <strong>Ad Ops QC Assistant</strong>
-            <div class="chat-status-text">Powered by Gemini</div>
-          </div>
-        </div>
-        <button id="btn-close-chat" class="btn-close">&times;</button>
-      </div>
-
-      <div class="chat-context-select">
-        <label>Active Context:</label>
-        <select id="chat-campaign-select">
-          <option value="">(All Campaigns)</option>
-        </select>
-      </div>
-
-      <div id="chat-messages" class="chat-messages">
-        <div class="chat-bubble ai">
-          Hello! I can answer natural language questions about your QC audits, e.g.:
-          <br><br>
-          <em>"Which Everest placements had size discrepancies?"</em><br>
-          <em>"Why did placement 457098850 fail?"</em>
-        </div>
-      </div>
-
-      <form id="chat-form" class="chat-input-form">
-        <input type="text" id="chat-input" placeholder="Ask about campaign audits..." autocomplete="off">
-        <button type="submit" class="btn btn-primary" id="btn-chat-send">Send</button>
-      </form>
-    </aside>
   </div>
 
   <!-- MODAL: SUMMARY.MD REPORT VIEWER -->
@@ -240,6 +195,73 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=5"></script>
+  <!-- MODAL: OCR INFRASTRUCTURE ERROR -->
+  <div id="ocr-error-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-card" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 id="ocr-error-title">⚠️ OCR Infrastructure Failed</h3>
+        <button class="modal-close" id="btn-close-ocr-modal">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <p id="ocr-error-context" class="muted-text" style="margin:0;font-size:0.85rem;"></p>
+        <p id="ocr-error-explanation" style="margin:0;line-height:1.5;"></p>
+        <div id="ocr-error-detail-box" style="display:none;background:var(--bg-primary);border:1px solid var(--border-color);border-radius:6px;padding:10px;font-family:var(--font-mono);font-size:0.8rem;word-break:break-word;"></div>
+
+        <!-- Conditional Gemini API Key input box -->
+        <div id="ocr-gemini-key-section" style="display:none;background:var(--bg-primary);border:1px solid var(--border-color);border-radius:6px;padding:12px;flex-direction:column;gap:8px;">
+          <label for="ocr-gemini-key-input" style="font-weight:600;font-size:0.9rem;">Enter Gemini API Key</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="password" id="ocr-gemini-key-input" placeholder="AIza..." autocomplete="off" style="flex:1;padding:8px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-surface);color:var(--text-primary);font-family:var(--font-mono);font-size:0.85rem;">
+            <button type="button" id="btn-toggle-ocr-key-vis" class="btn btn-outline" style="padding:7px 10px;font-size:0.8rem;">Show</button>
+          </div>
+          <div id="ocr-gemini-key-status" style="font-size:0.8rem;display:none;"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-ignore-ocr-error" class="btn btn-outline">Ignore</button>
+        <button id="btn-save-ocr-gemini-key" class="btn btn-primary" style="display:none;">Save API Key & Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: GEMINI API KEY SETTINGS -->
+  <div id="gemini-api-key-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-card" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3 id="gemini-key-modal-title">🔑 Gemini API Key</h3>
+        <button class="modal-close" id="btn-close-gemini-key-modal">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div id="gemini-key-first-open-banner" style="display:none;background:var(--warning-bg);border:1px solid var(--warning);color:var(--text-main);border-radius:6px;padding:10px 12px;font-size:0.85rem;line-height:1.4;">
+          New device detected. Please enter or confirm your Gemini API key for this device.
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label for="current-gemini-key-display" style="font-weight:600;font-size:0.88rem;">Current API Key</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="password" id="current-gemini-key-display" readonly placeholder="Not configured" autocomplete="off" style="flex:1;padding:8px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-main);font-family:var(--font-mono);font-size:0.85rem;">
+            <button type="button" id="btn-toggle-current-key-vis" class="btn btn-outline" style="padding:7px 10px;font-size:0.8rem;">Show</button>
+            <button type="button" id="btn-delete-gemini-key" class="btn-delete" style="padding:7px 10px;font-size:0.8rem;">Delete</button>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label for="new-gemini-key-input" style="font-weight:600;font-size:0.88rem;">Change API Key</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="password" id="new-gemini-key-input" placeholder="Enter new Gemini API key (AIza...)" autocomplete="off" style="flex:1;padding:8px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-main);font-family:var(--font-mono);font-size:0.85rem;">
+            <button type="button" id="btn-toggle-new-key-vis" class="btn btn-outline" style="padding:7px 10px;font-size:0.8rem;">Show</button>
+          </div>
+          <p class="muted-text" style="font-size:0.78rem;margin:0;">Saved permanently until changed. New devices are prompted on first open.</p>
+          <div id="gemini-key-modal-status" style="font-size:0.82rem;display:none;"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-gemini-key-modal" class="btn btn-outline">Close</button>
+        <button type="button" id="btn-save-gemini-key-modal" class="btn btn-primary">Save API Key</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

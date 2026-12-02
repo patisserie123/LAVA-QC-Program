@@ -26,7 +26,7 @@ from runner import audit_single_placement
 
 OUTPUT_DIR = Path(__file__).parent / "output"
 OUTPUT_DIR.mkdir(exist_ok=True)
-PLACEMENT_TIMEOUT = 180.0  # Max seconds allowed per placement audit
+PLACEMENT_TIMEOUT = 300.0  # Max seconds allowed per placement audit
 
 
 def update_campaign_json(

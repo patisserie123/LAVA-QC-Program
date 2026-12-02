@@ -10,7 +10,7 @@ import tempfile
 
 
 from database import init_db, upsert_campaign, insert_check, insert_history, list_campaigns, get_campaign_checks
-from catalog import resolve_series, detect_campaign_type, detect_target_model, classify_cta_intent, parse_landing_page
+from catalog import resolve_series, detect_campaign_type, detect_target_model, classify_cta_intent, has_cta_match, parse_landing_page
 from parser import validate_dcm_tag_syntax, extract_tag_dimension, normalize_dimension
 from qc_engine import evaluate_placement_checks
 from reporter.template import Creative, Placement, CheckReport, render_summary
@@ -367,3 +367,59 @@ def test_load_legacy_report_json_with_html_snapshot_path():
         assert report.placements[0].creatives[0].ocr_status == "not_run"
     finally:
         Path(path).unlink(missing_ok=True)
+
+
+def test_diacritic_insensitive_cta_matching():
+    # RAQ variants including OCR diacritic scrambles
+    for raq_text in ["& Nhận Báo Giả", "Nhan Bao Gia", "Yêu Cầu Báo Già", "BAO GIA NGAY"]:
+        assert classify_cta_intent(raq_text) == "RAQ", f"Failed classify_cta_intent for {raq_text!r}"
+        assert has_cta_match(raq_text, "RAQ"), f"Failed has_cta_match(RAQ) for {raq_text!r}"
+
+    # TD variants including đ/d and OCR diacritic scrambles
+    for td_text in ["Đang Ky Lai Thu", "Đặt Lịch Lái Thư", "dang ky lai thu", "Lái Thử Ngay"]:
+        assert classify_cta_intent(td_text) == "TD", f"Failed classify_cta_intent for {td_text!r}"
+        assert has_cta_match(td_text, "TD"), f"Failed has_cta_match(TD) for {td_text!r}"
+
+    # evaluate_placement_checks Check 4 with "& Nhận Báo Giả" for RAQ
+    raq_creative = _make_creative(
+        cta_text="& Nhận Báo Giả",
+        cta_intent="RAQ",
+        extracted_texts=["Ford Ranger XLS", "& Nhận Báo Giả"],
+    )
+    raq_placement = _make_placement(raq_creative)
+    verdict, failures = evaluate_placement_checks(raq_placement, "Ranger", "RAQ")
+    assert verdict == "PASS", f"Unexpected RAQ failures: {failures}"
+    assert failures == []
+
+    # evaluate_placement_checks Check 4 with scrambled TD text
+    td_creative = _make_creative(
+        landing_page_url="https://www.ford.com.vn/test-drive/?model=Ranger&series=XLS",
+        landing_page_type="TD",
+        cta_text="Đang Ky Lai Thu",
+        cta_intent="TD",
+        extracted_texts=["Ford Ranger XLS", "Đang Ky Lai Thu"],
+    )
+    td_placement = _make_placement(td_creative)
+    verdict_td, failures_td = evaluate_placement_checks(td_placement, "Ranger", "TD")
+    assert verdict_td == "PASS", f"Unexpected TD failures: {failures_td}"
+    assert failures_td == []
+
+    # render_summary should not emit Check 4 failure for "& Nhận Báo Giả"
+    report = CheckReport(
+        check_id=1,
+        campaign_id=36796573,
+        campaign_name="f_vn_t1_ranger_oct26_dec26_sustain",
+        advertiser_id=8803572,
+        advertiser_name="Ford Vietnam Display",
+        target_model="Ranger",
+        campaign_type="RAQ",
+        check_date="2026-11-18T14:30:00Z",
+        check_scope="FULL",
+        check_result="PASS",
+        total_placements=1,
+        passed_placements=1,
+        failed_placements=0,
+        placements=[raq_placement],
+    )
+    summary_text = render_summary(report)
+    assert "Banner text does not contain a 'RAQ' CTA." not in summary_text
