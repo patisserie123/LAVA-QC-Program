@@ -66,10 +66,28 @@ document.addEventListener('DOMContentLoaded', () => {
   const progressBarFill = document.getElementById('progress-bar-fill');
   const progressText = document.getElementById('progress-text');
   const progressCounts = document.getElementById('progress-counts');
-  const liveTableBody = document.getElementById('live-table-body');
-  const reportActions = document.getElementById('report-action-buttons');
-  const btnOpenSummary = document.getElementById('btn-open-summary');
-  const btnDownloadJson = document.getElementById('btn-download-json');
+  let liveCampaignsContainer = document.getElementById('live-campaigns-container');
+
+  function ensureLiveCampaignsContainer() {
+    if (!liveCampaignsContainer) {
+      liveCampaignsContainer = document.getElementById('live-campaigns-container');
+    }
+    if (!liveCampaignsContainer && liveSection) {
+      const legacyTable = liveSection.querySelector('#live-table');
+      if (legacyTable && legacyTable.parentElement) {
+        legacyTable.parentElement.style.display = 'none';
+      }
+      const legacyActions = liveSection.querySelector('#report-action-buttons');
+      if (legacyActions) {
+        legacyActions.style.display = 'none';
+      }
+      liveCampaignsContainer = document.createElement('div');
+      liveCampaignsContainer.id = 'live-campaigns-container';
+      liveCampaignsContainer.className = 'live-campaigns-container';
+      liveSection.appendChild(liveCampaignsContainer);
+    }
+    return liveCampaignsContainer;
+  }
 
   // Campaigns Tree Elements
   const campaignsTree = document.getElementById('campaigns-tree');
@@ -262,12 +280,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  let liveCampaignStates = {};
+
   function resetLiveResults() {
-    liveTableBody.innerHTML = '';
+    const container = ensureLiveCampaignsContainer();
+    if (container) container.innerHTML = '';
+    liveCampaignStates = {};
     progressBarFill.style.width = '0%';
     liveVerdictBadge.className = 'verdict-badge pending';
     liveVerdictBadge.textContent = 'RUNNING';
-    reportActions.style.display = 'none';
     auditStats = { total: 0, completed: 0, passed: 0, failed: 0 };
     ocrErrorPopupShownForRun = false;
   }
@@ -590,16 +611,144 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function createLiveCampaignCard(camp, { expanded = false } = {}) {
+    const cid = camp.campaign_id;
+    const card = document.createElement('div');
+    card.className = 'live-campaign-card';
+    card.id = `live-campaign-card-${cid}`;
+
+    const modelLabel = camp.target_model || 'Unknown';
+    const typeLabel = camp.campaign_type || 'Unknown';
+    const totalCount = camp.total_placements || 0;
+
+    card.innerHTML = `
+      <div class="live-campaign-header" id="live-campaign-header-${cid}">
+        <div class="live-campaign-meta">
+          <span class="live-campaign-arrow" id="live-campaign-arrow-${cid}">${expanded ? '▼' : '►'}</span>
+          <strong>Campaign ${cid}</strong>
+          <span class="muted-text">Model: ${modelLabel} | Type: ${typeLabel} | ${totalCount} Placement${totalCount === 1 ? '' : 's'}</span>
+          <span class="muted-text" id="live-campaign-counts-${cid}">(0 / ${totalCount} | ✅ 0 | ❌ 0)</span>
+        </div>
+        <div class="live-campaign-actions">
+          <button type="button" class="btn btn-primary" id="btn-open-summary-${cid}" style="display:none;font-size:0.78rem;padding:4px 10px;">Open Report</button>
+          <button type="button" class="btn btn-outline" id="btn-download-json-${cid}" style="display:none;font-size:0.78rem;padding:4px 10px;">Download JSON</button>
+          <span class="verdict-badge pending" id="live-campaign-badge-${cid}" style="font-size:0.75rem;padding:3px 8px;">PENDING</span>
+        </div>
+      </div>
+      <div class="live-campaign-body" id="live-campaign-body-${cid}" style="display:${expanded ? 'block' : 'none'};">
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Placement</th>
+                <th>Size</th>
+                <th>Series</th>
+                <th>Load</th>
+                <th>Safety</th>
+                <th>Creatives</th>
+                <th>Failure Details</th>
+              </tr>
+            </thead>
+            <tbody id="live-table-body-${cid}"></tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const header = card.querySelector(`#live-campaign-header-${cid}`);
+    const body = card.querySelector(`#live-campaign-body-${cid}`);
+    const arrow = card.querySelector(`#live-campaign-arrow-${cid}`);
+    header.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      const isOpen = body.style.display === 'block';
+      body.style.display = isOpen ? 'none' : 'block';
+      arrow.textContent = isOpen ? '►' : '▼';
+    });
+
+    const container = ensureLiveCampaignsContainer();
+    if (container) {
+      container.appendChild(card);
+    }
+
+    liveCampaignStates[cid] = {
+      campaign_id: cid,
+      check_id: camp.check_id || 1,
+      total: totalCount,
+      completed: 0,
+      passed: 0,
+      failed: 0,
+      tbody: card.querySelector(`#live-table-body-${cid}`),
+      countsEl: card.querySelector(`#live-campaign-counts-${cid}`),
+      badgeEl: card.querySelector(`#live-campaign-badge-${cid}`),
+      btnOpen: card.querySelector(`#btn-open-summary-${cid}`),
+      btnDownload: card.querySelector(`#btn-download-json-${cid}`),
+    };
+
+    return liveCampaignStates[cid];
+  }
+
+  function updateCampaignCardStats(state) {
+    if (!state) return;
+    if (state.countsEl) {
+      state.countsEl.textContent = `(${state.completed} / ${state.total} | ✅ ${state.passed} | ❌ ${state.failed})`;
+    }
+  }
+
+  async function downloadCampaignReportJson(campaignId, checkId) {
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/checks/${checkId}`);
+      if (!res.ok) throw new Error('Failed to fetch report JSON');
+      const data = await res.json();
+      const blob = new Blob([JSON.stringify(data.report, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `report_campaign${campaignId}_check${checkId}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(`Could not download JSON: ${err.message}`);
+    }
+  }
+
   function startSSEStream(jobId) {
     if (eventSource) eventSource.close();
     eventSource = new EventSource(`/api/stream/${jobId}`);
 
     eventSource.addEventListener('start', (e) => {
       const data = JSON.parse(e.data);
-      liveRunTitle.textContent = `Live Audit Results (Campaign ${data.campaign_id} — ${data.campaign_name})`;
-      liveRunSubtitle.textContent = `Model: ${data.target_model} | Type: ${data.campaign_type} | Check #${data.check_id}`;
+      const totalCamps = data.total_campaigns || 1;
+      liveRunTitle.textContent = `Live Audit Results (${totalCamps} Campaign${totalCamps > 1 ? 's' : ''})`;
+      liveRunSubtitle.textContent = `Total Placements: ${data.total_placements}`;
       auditStats.total = data.total_placements;
       updateProgress();
+
+      const camps = data.campaigns && data.campaigns.length > 0
+        ? data.campaigns
+        : [{
+            campaign_id: data.campaign_id,
+            target_model: data.target_model,
+            campaign_type: data.campaign_type,
+            check_id: data.check_id,
+            total_placements: data.total_placements,
+          }];
+      for (const camp of camps) {
+        createLiveCampaignCard(camp, { expanded: false });
+      }
+    });
+
+    eventSource.addEventListener('campaign_start', (e) => {
+      const data = JSON.parse(e.data);
+      let state = liveCampaignStates[data.campaign_id];
+      if (!state) {
+        state = createLiveCampaignCard(data, { expanded: false });
+      }
+      state.check_id = data.check_id || state.check_id;
+      if (state.badgeEl) {
+        state.badgeEl.className = 'verdict-badge pending';
+        state.badgeEl.textContent = 'RUNNING';
+      }
+      liveRunSubtitle.textContent = `Running Campaign ${data.campaign_id} (${data.target_model} | ${data.campaign_type} | Check #${data.check_id})`;
     });
 
     eventSource.addEventListener('placement_done', (e) => {
@@ -608,12 +757,46 @@ document.addEventListener('DOMContentLoaded', () => {
       if (p.verdict === 'PASS') auditStats.passed += 1;
       else auditStats.failed += 1;
 
-      renderPlacementRow(p);
+      const state = liveCampaignStates[p.campaign_id];
+      if (state) {
+        state.completed += 1;
+        if (p.verdict === 'PASS') state.passed += 1;
+        else state.failed += 1;
+        updateCampaignCardStats(state);
+        renderPlacementRow(p, state.tbody);
+      }
+
       updateProgress();
 
       const ocrFailure = detectOcrFailure(p);
       if (ocrFailure) {
         showOcrErrorModal(ocrFailure);
+      }
+    });
+
+    eventSource.addEventListener('campaign_complete', (e) => {
+      const data = JSON.parse(e.data);
+      const state = liveCampaignStates[data.campaign_id];
+      if (!state) return;
+
+      state.check_id = data.check_id || state.check_id;
+      if (state.badgeEl) {
+        state.badgeEl.className = `verdict-badge ${data.verdict.toLowerCase()}`;
+        state.badgeEl.textContent = data.verdict === 'PASS' ? '✅ PASS' : '❌ FAIL';
+      }
+      if (state.btnOpen) {
+        state.btnOpen.style.display = 'inline-flex';
+        state.btnOpen.onclick = (ev) => {
+          ev.stopPropagation();
+          viewPastCheck(data.campaign_id, state.check_id);
+        };
+      }
+      if (state.btnDownload) {
+        state.btnDownload.style.display = 'inline-flex';
+        state.btnDownload.onclick = (ev) => {
+          ev.stopPropagation();
+          downloadCampaignReportJson(data.campaign_id, state.check_id);
+        };
       }
     });
 
@@ -626,10 +809,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       btnStartAudit.disabled = false;
       btnStartAudit.textContent = 'Start Full Campaign Audit';
-      reportActions.style.display = 'flex';
 
-      // Load report data
-      loadReportData(data.campaign_id, data.check_id);
       loadCampaignsTree();
     });
 
@@ -649,7 +829,8 @@ document.addEventListener('DOMContentLoaded', () => {
     progressCounts.textContent = `✅ ${auditStats.passed} Passed | ❌ ${auditStats.failed} Failed`;
   }
 
-  function renderPlacementRow(p) {
+  function renderPlacementRow(p, targetTbody) {
+    if (!targetTbody) return;
     const tr = document.createElement('tr');
     tr.id = `row-${p.placement_id}`;
 
@@ -711,7 +892,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <td>${creativesHtml}</td>
       <td>${failureHtml}</td>
     `;
-    liveTableBody.appendChild(tr);
+    targetTbody.appendChild(tr);
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -793,7 +974,23 @@ document.addEventListener('DOMContentLoaded', () => {
       if (p.verdict === 'PASS') auditStats.passed = 1;
       else auditStats.failed = 1;
 
-      renderPlacementRow(p);
+      const singleState = createLiveCampaignCard({
+        campaign_id: 99999999,
+        target_model: tagModelInput.value,
+        campaign_type: tagTypeInput.value,
+        check_id: 1,
+        total_placements: 1,
+      }, { expanded: true });
+      singleState.completed = 1;
+      singleState.passed = p.verdict === 'PASS' ? 1 : 0;
+      singleState.failed = p.verdict === 'PASS' ? 0 : 1;
+      updateCampaignCardStats(singleState);
+      if (singleState.badgeEl) {
+        singleState.badgeEl.className = `verdict-badge ${p.verdict.toLowerCase()}`;
+        singleState.badgeEl.textContent = p.verdict === 'PASS' ? '✅ PASS' : '❌ FAIL';
+      }
+
+      renderPlacementRow(p, singleState.tbody);
       updateProgress();
 
       if (p.summary_markdown) {
@@ -802,7 +999,28 @@ document.addEventListener('DOMContentLoaded', () => {
         if (modalSummaryContent) {
           modalSummaryContent.textContent = p.summary_markdown;
         }
-        reportActions.style.display = 'flex';
+        if (singleState.btnOpen) {
+          singleState.btnOpen.style.display = 'inline-flex';
+          singleState.btnOpen.onclick = (ev) => {
+            ev.stopPropagation();
+            modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
+            modalSummaryContent.textContent = currentSummaryMd;
+            modalSummary.style.display = 'flex';
+          };
+        }
+        if (singleState.btnDownload) {
+          singleState.btnDownload.style.display = 'inline-flex';
+          singleState.btnDownload.onclick = (ev) => {
+            ev.stopPropagation();
+            const blob = new Blob([JSON.stringify(currentReportJson, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'report_single_tag.json';
+            a.click();
+            URL.revokeObjectURL(url);
+          };
+        }
       }
 
       liveSection.style.display = 'block';
@@ -854,14 +1072,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const runsBadges = (camp.checks || [])
       .map(
-        (ch) =>
-          `<span style="margin-left:6px;font-size:0.75rem;padding:2px 6px;border-radius:4px;background:${
+        (ch) => {
+          const cNum = ch.check_num || ch.check_id;
+          return `<span style="margin-left:6px;font-size:0.75rem;padding:2px 6px;border-radius:4px;background:${
             ch.check_result === 'PASS' ? 'var(--success-bg)' : 'var(--danger-bg)'
-          };color:${ch.check_result === 'PASS' ? 'var(--success)' : 'var(--danger)'};cursor:pointer;" onclick="event.stopPropagation();viewPastCheck(${camp.campaign_id}, ${ch.check_id})">Check #${ch.check_id}: ${ch.check_result}</span>`
+          };color:${ch.check_result === 'PASS' ? 'var(--success)' : 'var(--danger)'};cursor:pointer;" onclick="event.stopPropagation();viewPastCheck(${camp.campaign_id}, ${cNum})">Check #${cNum}: ${ch.check_result}</span>`;
+        }
       )
       .join('');
 
     const icon = camp.latest_result === 'PASS' ? '✅' : '❌';
+    const latestCheckNum = camp.checks && camp.checks[0] ? (camp.checks[0].check_num || camp.checks[0].check_id) : '';
 
     div.innerHTML = `
       <div class="tree-node-header" onclick="toggleCampaignDetails(${camp.campaign_id}, this)">
@@ -871,7 +1092,7 @@ document.addEventListener('DOMContentLoaded', () => {
           ${runsBadges}
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
-          <button class="btn btn-outline" style="font-size:0.75rem;padding:3px 8px;" onclick="event.stopPropagation();viewPastCheck(${camp.campaign_id}, ${(camp.checks[0] || {}).check_id})">View Latest Report</button>
+          <button class="btn btn-outline" style="font-size:0.75rem;padding:3px 8px;" onclick="event.stopPropagation();viewPastCheck(${camp.campaign_id}, ${latestCheckNum})">View Latest Report</button>
           <button class="btn btn-delete" style="font-size:0.75rem;padding:3px 8px;" onclick="event.stopPropagation();deleteCampaign(${camp.campaign_id}, '${(camp.campaign_name || '').replace(/'/g, "\\'")}')">🗑️ Delete</button>
         </div>
       </div>
@@ -1019,24 +1240,6 @@ document.addEventListener('DOMContentLoaded', () => {
       console.error(err);
     }
   }
-
-  btnOpenSummary.addEventListener('click', () => {
-    if (!currentSummaryMd) return;
-    modalSummaryTitle.textContent = 'Executive Quality Control Audit Report (summary.md)';
-    modalSummaryContent.textContent = currentSummaryMd;
-    modalSummary.style.display = 'flex';
-  });
-
-  btnDownloadJson.addEventListener('click', () => {
-    if (!currentReportJson) return;
-    const blob = new Blob([JSON.stringify(currentReportJson, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `report_campaign_${currentReportJson.campaign_id}_check_${currentReportJson.check_id}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  });
 
   btnCloseModal.addEventListener('click', () => (modalSummary.style.display = 'none'));
   btnDismissModal.addEventListener('click', () => (modalSummary.style.display = 'none'));

@@ -423,3 +423,55 @@ def test_diacritic_insensitive_cta_matching():
     )
     summary_text = render_summary(report)
     assert "Banner text does not contain a 'RAQ' CTA." not in summary_text
+
+
+def test_parse_excel_contract_metadata_i6_m6_fallback(tmp_path):
+    """When placement table omits Campaign Name/ID, parser falls back to I5 and merged I6:M6."""
+    import openpyxl
+    from parser import parse_excel_media_plan
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sheet1"
+
+    ws["B3"] = "Advertiser ID"
+    ws["I3"] = "8803572"
+    ws.merge_cells("I3:M3")
+    ws["B4"] = "Advertiser Name"
+    ws["I4"] = "Ford Vietnam Display"
+    ws.merge_cells("I4:M4")
+    ws["B5"] = "Campaign ID"
+    ws["I5"] = "36854557"
+    ws["B6"] = "Campaign Name"
+    ws["I6"] = "f_vn_t2_everest_oct26_dec26_sustain_lowerfunnel_td-u704"
+    ws.merge_cells("I6:M6")
+
+    # Placement header on row 13 WITHOUT Campaign Name or Campaign ID columns
+    ws.cell(13, 2, "Placement ID")
+    ws.cell(13, 3, "Placement Name")
+    ws.cell(13, 4, "Dimensions")
+    ws.cell(13, 5, "JavaScript Tag")
+
+    ws.cell(14, 2, 457704478)
+    ws.cell(14, 3, "f_vn_t2_everest_sustain_u704_320x480_cpl_LAVA_TD_Platinum+")
+    ws.cell(14, 4, "320x480")
+    ws.cell(
+        14,
+        5,
+        "<ins class='dcmads' style='display:inline-block;width:320px;height:480px' "
+        "data-dcm-placement='N952192.847587LAVADIGITAL.VN/B36854557.457704478'>"
+        "<script src='https://www.googletagservices.com/dcm/dcmads.js'></script></ins>",
+    )
+
+    xlsx_path = tmp_path / "contract_i6_m6.xlsx"
+    wb.save(xlsx_path)
+
+    placements = parse_excel_media_plan(xlsx_path)
+    assert len(placements) == 1
+    p = placements[0]
+    assert p.campaign_id == 36854557
+    assert p.campaign_name == "f_vn_t2_everest_oct26_dec26_sustain_lowerfunnel_td-u704"
+    assert p.advertiser_id == 8803572
+    assert p.advertiser_name == "Ford Vietnam Display"
+    assert detect_target_model(p.campaign_name) == "Everest"
+    assert detect_campaign_type(p.campaign_name) == "TD"

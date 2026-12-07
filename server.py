@@ -95,11 +95,29 @@ class DeviceAckRequest(BaseModel):
     device_id: str
 
 
+@app.middleware("http")
+async def add_no_cache_for_ui(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
     index_file = STATIC_DIR / "index.html"
     if index_file.exists():
-        return FileResponse(str(index_file))
+        return FileResponse(
+            str(index_file),
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
     return HTMLResponse("<h1>Advertising Banner QC Engine is Running.</h1><p>Visit /static/index.html</p>")
 
 
@@ -256,6 +274,18 @@ async def api_stream_audit(job_id: str):
     )
 
 
+def _resolve_campaign_json_path(campaign_id: int) -> Path:
+    db_rec = database.get_campaign_record(campaign_id)
+    if db_rec and db_rec.get("campaign_json_path"):
+        p = Path(db_rec["campaign_json_path"])
+        if p.exists():
+            return p
+    new_path = OUTPUT_DIR / str(campaign_id) / f"campaign_{campaign_id}.json"
+    if new_path.exists():
+        return new_path
+    return OUTPUT_DIR / str(campaign_id) / "campaign.json"
+
+
 @app.get("/api/campaigns")
 async def api_list_campaigns():
     """Returns all audited campaigns with their runs and verdicts."""
@@ -264,7 +294,7 @@ async def api_list_campaigns():
 
     for c in db_camps:
         c_id = c["campaign_id"]
-        camp_json_path = OUTPUT_DIR / str(c_id) / "campaign.json"
+        camp_json_path = _resolve_campaign_json_path(c_id)
         camp_data = {}
         if camp_json_path.exists():
             try:
@@ -288,8 +318,8 @@ async def api_list_campaigns():
 
 @app.get("/api/campaigns/{campaign_id}")
 async def api_get_campaign(campaign_id: int):
-    """Returns campaign hierarchy and placements from campaign.json."""
-    camp_json_path = OUTPUT_DIR / str(campaign_id) / "campaign.json"
+    """Returns campaign hierarchy and placements from campaign_{id}.json."""
+    camp_json_path = _resolve_campaign_json_path(campaign_id)
     if not camp_json_path.exists():
         raise HTTPException(status_code=404, detail="Campaign not found.")
     try:
@@ -313,10 +343,28 @@ async def api_delete_campaign(campaign_id: int):
 
 @app.get("/api/campaigns/{campaign_id}/checks/{check_id}")
 async def api_get_check_report(campaign_id: int, check_id: int):
-    """Returns report.json and summary.md for a specific check run."""
+    """Returns report JSON and summary markdown for a specific check run."""
+    db_check = database.get_check(campaign_id, check_id)
+    report_json_path: Optional[Path] = None
+    summary_md_path: Optional[Path] = None
+
+    if db_check:
+        rp = Path(db_check["report_path"])
+        sp = Path(db_check["summary_path"])
+        if rp.exists():
+            report_json_path = rp
+        if sp.exists():
+            summary_md_path = sp
+
     check_dir = OUTPUT_DIR / str(campaign_id) / "checks" / str(check_id)
-    report_json_path = check_dir / "report.json"
-    summary_md_path = check_dir / "summary.md"
+    if report_json_path is None:
+        candidate = check_dir / f"report_campaign{campaign_id}_check{check_id}.json"
+        legacy = check_dir / "report.json"
+        report_json_path = candidate if candidate.exists() else legacy
+    if summary_md_path is None:
+        candidate_md = check_dir / f"summary_campaign{campaign_id}_check{check_id}.md"
+        legacy_md = check_dir / "summary.md"
+        summary_md_path = candidate_md if candidate_md.exists() else legacy_md
 
     if not report_json_path.exists():
         raise HTTPException(status_code=404, detail="Check report not found.")

@@ -39,10 +39,11 @@ def update_campaign_json(
     check_id: int,
     placements: list[Placement],
 ) -> Path:
-    """Updates output/{campaign_id}/campaign.json source of truth."""
+    """Updates output/{campaign_id}/campaign_{campaign_id}.json source of truth."""
     camp_dir = OUTPUT_DIR / str(campaign_id)
     camp_dir.mkdir(parents=True, exist_ok=True)
-    json_path = camp_dir / "campaign.json"
+    json_path = camp_dir / f"campaign_{campaign_id}.json"
+    legacy_path = camp_dir / "campaign.json"
 
     data = {
         "campaign_id": campaign_id,
@@ -60,6 +61,11 @@ def update_campaign_json(
     if json_path.exists():
         try:
             data = json.loads(json_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    elif legacy_path.exists():
+        try:
+            data = json.loads(legacy_path.read_text(encoding="utf-8"))
         except Exception:
             pass
 
@@ -241,20 +247,44 @@ async def run_full_audit(
     for p in parsed_list:
         campaign_groups.setdefault(p.campaign_id, []).append(p)
 
+    def _next_check_id(cid: int) -> int:
+        checks_dir = OUTPUT_DIR / str(cid) / "checks"
+        fs_next = 1
+        if checks_dir.exists():
+            existing = [int(p.name) for p in checks_dir.iterdir() if p.is_dir() and p.name.isdigit()]
+            fs_next = max(existing, default=0) + 1
+        return max(fs_next, database.get_next_check_num(cid))
+
     total_workbook_placements = len(parsed_list)
-    primary_campaign_id = list(campaign_groups.keys())[0]
-    primary_campaign_name = campaign_groups[primary_campaign_id][0].campaign_name
+    campaigns_meta = []
+    for cid, plist in campaign_groups.items():
+        c_name = plist[0].campaign_name
+        campaigns_meta.append({
+            "campaign_id": cid,
+            "campaign_name": c_name,
+            "target_model": detect_target_model(c_name),
+            "campaign_type": detect_campaign_type(c_name),
+            "check_id": _next_check_id(cid),
+            "total_placements": len(plist),
+        })
+
+    primary_campaign = campaigns_meta[0]
 
     if on_event:
         on_event("start", {
-            "campaign_id": primary_campaign_id,
-            "campaign_name": primary_campaign_name,
+            "campaign_id": primary_campaign["campaign_id"],
+            "campaign_name": primary_campaign["campaign_name"],
+            "target_model": primary_campaign["target_model"],
+            "campaign_type": primary_campaign["campaign_type"],
+            "check_id": primary_campaign["check_id"],
             "total_campaigns": len(campaign_groups),
             "total_placements": total_workbook_placements,
+            "campaigns": campaigns_meta,
         })
 
     semaphore = asyncio.Semaphore(concurrency)
     last_report_dict = {}
+    campaign_results_summary = []
 
     for campaign_id, c_placements in campaign_groups.items():
         campaign_name = c_placements[0].campaign_name
@@ -269,13 +299,23 @@ async def run_full_audit(
         checks_base = camp_dir / "checks"
         checks_base.mkdir(parents=True, exist_ok=True)
 
-        existing_checks = [int(p.name) for p in checks_base.iterdir() if p.is_dir() and p.name.isdigit()]
-        check_id = max(existing_checks, default=0) + 1
+        check_id = _next_check_id(campaign_id)
 
         check_dir = checks_base / str(check_id)
         check_dir.mkdir(parents=True, exist_ok=True)
 
-        database.upsert_campaign(campaign_id, str(camp_dir))
+        if on_event:
+            on_event("campaign_start", {
+                "campaign_id": campaign_id,
+                "campaign_name": campaign_name,
+                "target_model": target_model,
+                "campaign_type": campaign_type,
+                "check_id": check_id,
+                "total_placements": len(c_placements),
+            })
+
+        camp_json_path = camp_dir / f"campaign_{campaign_id}.json"
+        database.upsert_campaign(campaign_id, str(camp_dir), campaign_json_path=str(camp_json_path))
 
         final_placements: list[Placement] = []
 
@@ -298,12 +338,15 @@ async def run_full_audit(
                     pre_check_excel_dimension=p_data.pre_check_excel_dimension,
                     pre_check_tag_dimension=p_data.pre_check_tag_dimension,
                     pre_check_error=p_data.pre_check_error,
+                    sheet_name=p_data.sheet_name,
                 )
 
                 # Fast Pre-Browser Fail Rule: If pre-check failed, skip browser!
                 if not p_data.pre_check_passed:
                     if on_event:
-                        on_event("placement_done", asdict(placement_obj))
+                        payload = asdict(placement_obj)
+                        payload["campaign_id"] = campaign_id
+                        on_event("placement_done", payload)
                     return placement_obj
 
                 # Execute Playwright Runner with placement-level timeout guard
@@ -351,6 +394,7 @@ async def run_full_audit(
 
                 if on_event:
                     payload = asdict(placement_obj)
+                    payload["campaign_id"] = campaign_id
                     for c_dict in payload.get("creatives", []):
                         sp = c_dict.get("screenshot_path")
                         if sp:
@@ -412,8 +456,8 @@ async def run_full_audit(
             placements=final_placements,
         )
 
-        # 1. Write report.json
-        report_json_path = check_dir / "report.json"
+        # 1. Write report_campaign{campaign_id}_check{check_id}.json
+        report_json_path = check_dir / f"report_campaign{campaign_id}_check{check_id}.json"
         report_dict = {
             "check_id": check_id,
             "campaign_id": campaign_id,
@@ -434,11 +478,11 @@ async def run_full_audit(
         }
         report_json_path.write_text(json.dumps(report_dict, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        # 2. Write summary.md (Deterministic ASD-STE100)
-        summary_md_path = check_dir / "summary.md"
+        # 2. Write summary_campaign{campaign_id}_check{check_id}.md (Deterministic ASD-STE100)
+        summary_md_path = check_dir / f"summary_campaign{campaign_id}_check{check_id}.md"
         write_summary(report_obj, summary_md_path)
 
-        # 3. Update campaign.json
+        # 3. Update campaign_{campaign_id}.json
         update_campaign_json(
             campaign_id=campaign_id,
             campaign_name=campaign_name,
@@ -458,6 +502,7 @@ async def run_full_audit(
             check_result=overall_verdict,
             report_path=str(report_json_path),
             summary_path=str(summary_md_path),
+            check_num=check_id,
         )
         database.insert_history(
             campaign_id=campaign_id,
@@ -467,16 +512,42 @@ async def run_full_audit(
             check_id=db_check_id,
         )
 
+        campaign_results_summary.append({
+            "campaign_id": campaign_id,
+            "check_id": check_id,
+            "verdict": overall_verdict,
+            "total": total,
+            "passed": passed,
+            "failed": failed,
+            "report_path": str(report_json_path),
+            "summary_path": str(summary_md_path),
+        })
+
+        if on_event:
+            on_event("campaign_complete", {
+                "campaign_id": campaign_id,
+                "check_id": check_id,
+                "verdict": overall_verdict,
+                "total": total,
+                "passed": passed,
+                "failed": failed,
+                "report_path": str(report_json_path),
+                "summary_path": str(summary_md_path),
+            })
+
         last_report_dict = report_dict
+
+    overall_workbook_verdict = "PASS" if all(c["verdict"] == "PASS" for c in campaign_results_summary) else "FAIL"
 
     if on_event:
         on_event("complete", {
             "check_id": last_report_dict.get("check_id", 1),
-            "campaign_id": last_report_dict.get("campaign_id", primary_campaign_id),
-            "verdict": last_report_dict.get("check_result", "FAIL"),
+            "campaign_id": last_report_dict.get("campaign_id", primary_campaign["campaign_id"]),
+            "verdict": overall_workbook_verdict,
             "total": total_workbook_placements,
-            "report_path": str(camp_dir / "checks" / str(last_report_dict.get("check_id", 1)) / "report.json"),
-            "summary_path": str(camp_dir / "checks" / str(last_report_dict.get("check_id", 1)) / "summary.md"),
+            "report_path": str(last_report_dict and (OUTPUT_DIR / str(last_report_dict["campaign_id"]) / "checks" / str(last_report_dict["check_id"]) / f"report_campaign{last_report_dict['campaign_id']}_check{last_report_dict['check_id']}.json")),
+            "summary_path": str(last_report_dict and (OUTPUT_DIR / str(last_report_dict["campaign_id"]) / "checks" / str(last_report_dict["check_id"]) / f"summary_campaign{last_report_dict['campaign_id']}_check{last_report_dict['check_id']}.md")),
+            "campaigns": campaign_results_summary,
         })
 
     return last_report_dict

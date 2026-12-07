@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Lava Digital Group — Banner QC Engine</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=8">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -138,28 +138,8 @@
           <span id="progress-counts">✅ 0 Passed | ❌ 0 Failed</span>
         </div>
 
-        <div class="table-responsive">
-          <table class="data-table" id="live-table">
-            <thead>
-              <tr>
-                <th>Placement</th>
-                <th>Size</th>
-                <th>Series</th>
-                <th>Load</th>
-                <th>Safety</th>
-                <th>Creatives</th>
-                <th>Failure Details</th>
-              </tr>
-            </thead>
-            <tbody id="live-table-body">
-              <!-- Dynamically populated rows -->
-            </tbody>
-          </table>
-        </div>
-
-        <div class="report-actions" id="report-action-buttons" style="display: none;">
-          <button id="btn-open-summary" class="btn btn-primary">Open Full Report (summary.md)</button>
-          <button id="btn-download-json" class="btn btn-outline">Download Data (report.json)</button>
+        <div id="live-campaigns-container" class="live-campaigns-container">
+          <!-- Dynamically populated per-campaign collapsible cards -->
         </div>
       </section>
 
@@ -262,6 +242,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

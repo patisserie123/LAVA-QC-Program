@@ -29,13 +29,15 @@ def init_db(db_path: Path | str = DB_FILE) -> None:
         PRAGMA foreign_keys = ON;
 
         CREATE TABLE IF NOT EXISTS campaigns (
-            campaign_id  INTEGER PRIMARY KEY,
-            folder_path  TEXT    NOT NULL
+            campaign_id        INTEGER PRIMARY KEY,
+            folder_path        TEXT    NOT NULL,
+            campaign_json_path TEXT
         );
 
         CREATE TABLE IF NOT EXISTS checks (
             check_id      INTEGER PRIMARY KEY AUTOINCREMENT,
             campaign_id   INTEGER NOT NULL,
+            check_num     INTEGER,
             check_date    TEXT    NOT NULL,
             check_scope   TEXT    NOT NULL CHECK (check_scope IN ('FULL', 'PARTIAL')),
             check_result  TEXT    NOT NULL CHECK (check_result IN ('PASS', 'FAIL')),
@@ -61,6 +63,16 @@ def init_db(db_path: Path | str = DB_FILE) -> None:
             last_seen   TEXT NOT NULL
         );
         """)
+
+        # Lightweight schema migrations for existing databases
+        camp_cols = {row["name"] for row in conn.execute("PRAGMA table_info(campaigns);").fetchall()}
+        if "campaign_json_path" not in camp_cols:
+            conn.execute("ALTER TABLE campaigns ADD COLUMN campaign_json_path TEXT;")
+
+        check_cols = {row["name"] for row in conn.execute("PRAGMA table_info(checks);").fetchall()}
+        if "check_num" not in check_cols:
+            conn.execute("ALTER TABLE checks ADD COLUMN check_num INTEGER;")
+            conn.execute("UPDATE checks SET check_num = check_id WHERE check_num IS NULL;")
     conn.close()
 
 
@@ -68,15 +80,32 @@ def init_db(db_path: Path | str = DB_FILE) -> None:
 init_db(DB_FILE)
 
 
-def upsert_campaign(campaign_id: int, folder_path: str, db_path: Path | str = DB_FILE) -> None:
+def upsert_campaign(
+    campaign_id: int,
+    folder_path: str,
+    campaign_json_path: Optional[str] = None,
+    db_path: Path | str = DB_FILE,
+) -> None:
     conn = get_connection(db_path)
     with conn:
         conn.execute("""
-            INSERT INTO campaigns (campaign_id, folder_path)
-            VALUES (?, ?)
-            ON CONFLICT(campaign_id) DO UPDATE SET folder_path = excluded.folder_path;
-        """, (campaign_id, folder_path))
+            INSERT INTO campaigns (campaign_id, folder_path, campaign_json_path)
+            VALUES (?, ?, ?)
+            ON CONFLICT(campaign_id) DO UPDATE SET
+                folder_path = excluded.folder_path,
+                campaign_json_path = COALESCE(excluded.campaign_json_path, campaigns.campaign_json_path);
+        """, (campaign_id, folder_path, campaign_json_path))
     conn.close()
+
+
+def get_campaign_record(campaign_id: int, db_path: Path | str = DB_FILE) -> Optional[dict[str, Any]]:
+    conn = get_connection(db_path)
+    row = conn.execute(
+        "SELECT campaign_id, folder_path, campaign_json_path FROM campaigns WHERE campaign_id = ?;",
+        (campaign_id,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 
 def delete_campaign(campaign_id: int, db_path: Path | str = DB_FILE) -> bool:
@@ -95,14 +124,21 @@ def insert_check(
     check_result: str,
     report_path: str,
     summary_path: str,
+    check_num: Optional[int] = None,
     db_path: Path | str = DB_FILE
 ) -> int:
     conn = get_connection(db_path)
     with conn:
+        if check_num is None:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(check_num), 0) + 1 AS next_num FROM checks WHERE campaign_id = ?;",
+                (campaign_id,),
+            ).fetchone()
+            check_num = int(row["next_num"]) if row else 1
         cursor = conn.execute("""
-            INSERT INTO checks (campaign_id, check_date, check_scope, check_result, report_path, summary_path)
-            VALUES (?, ?, ?, ?, ?, ?);
-        """, (campaign_id, check_date, check_scope, check_result, report_path, summary_path))
+            INSERT INTO checks (campaign_id, check_num, check_date, check_scope, check_result, report_path, summary_path)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
+        """, (campaign_id, check_num, check_date, check_scope, check_result, report_path, summary_path))
         check_id = cursor.lastrowid
     conn.close()
     return check_id
@@ -143,16 +179,39 @@ def list_campaigns(db_path: Path | str = DB_FILE) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def get_next_check_num(campaign_id: int, db_path: Path | str = DB_FILE) -> int:
+    conn = get_connection(db_path)
+    row = conn.execute(
+        "SELECT COALESCE(MAX(check_num), 0) + 1 AS next_num FROM checks WHERE campaign_id = ?;",
+        (campaign_id,),
+    ).fetchone()
+    conn.close()
+    return int(row["next_num"]) if row else 1
+
+
 def get_campaign_checks(campaign_id: int, db_path: Path | str = DB_FILE) -> list[dict[str, Any]]:
     conn = get_connection(db_path)
     rows = conn.execute("""
-        SELECT check_id, campaign_id, check_date, check_scope, check_result, report_path, summary_path
+        SELECT check_id, COALESCE(check_num, check_id) AS check_num, campaign_id, check_date, check_scope, check_result, report_path, summary_path
         FROM checks
         WHERE campaign_id = ?
-        ORDER BY check_id DESC;
+        ORDER BY COALESCE(check_num, check_id) DESC, check_id DESC;
     """, (campaign_id,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def get_check(campaign_id: int, check_ref: int, db_path: Path | str = DB_FILE) -> Optional[dict[str, Any]]:
+    conn = get_connection(db_path)
+    row = conn.execute("""
+        SELECT check_id, COALESCE(check_num, check_id) AS check_num, campaign_id, check_date, check_scope, check_result, report_path, summary_path
+        FROM checks
+        WHERE campaign_id = ? AND (check_num = ? OR check_id = ?)
+        ORDER BY CASE WHEN check_num = ? THEN 0 ELSE 1 END, check_id DESC
+        LIMIT 1;
+    """, (campaign_id, check_ref, check_ref, check_ref)).fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 
 def get_campaign_history(campaign_id: int, db_path: Path | str = DB_FILE) -> list[dict[str, Any]]:

@@ -122,6 +122,39 @@ def validate_dcm_tag_syntax(tag_html: str) -> tuple[bool, Optional[str]]:
         return False, f"Invalid tag syntax: {str(e)}"
 
 
+def _read_cell_or_merged(sheet: Any, coord: str) -> Optional[str]:
+    """Reads a cell's value, resolving merged-cell ranges to their top-left cell."""
+    cell = sheet[coord]
+    if cell.value is not None:
+        val = str(cell.value).strip()
+        if val:
+            return val
+    for merged_range in sheet.merged_cells.ranges:
+        if coord in merged_range:
+            top_left = sheet.cell(merged_range.min_row, merged_range.min_col).value
+            if top_left is not None:
+                val = str(top_left).strip()
+                if val:
+                    return val
+    return None
+
+
+def _extract_sheet_contract_metadata(sheet: Any) -> dict[str, Optional[str]]:
+    """
+    Extracts contract-level metadata from the CM360 header block above the table:
+      - I3 (I3:M3): Advertiser ID
+      - I4 (I4:M4): Advertiser Name
+      - I5 (I5:M5): Campaign ID
+      - I6 (I6:M6): Campaign Name
+    """
+    return {
+        "advertiser_id": _read_cell_or_merged(sheet, "I3"),
+        "advertiser_name": _read_cell_or_merged(sheet, "I4"),
+        "campaign_id": _read_cell_or_merged(sheet, "I5"),
+        "campaign_name": _read_cell_or_merged(sheet, "I6"),
+    }
+
+
 def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
     """
     Reads an Excel media plan (.xlsx) and returns parsed placements.
@@ -150,6 +183,13 @@ def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
 
         if header_idx == -1:
             continue
+
+        # Only read contract-level metadata (I3..I6) if the table header is below row 6
+        contract_meta = (
+            _extract_sheet_contract_metadata(sheet)
+            if header_idx >= 6
+            else {}
+        )
 
         # Look for header columns or fallback to default indices
         col_campaign_id = -1
@@ -233,24 +273,35 @@ def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
             if not placement_name or placement_name.lower().startswith("placement_9000"):
                 placement_name = f"Placement_{placement_id}"
             
-            # Infer campaign ID / Name, defaulting to sheet title if missing
+            # Infer campaign ID / Name, falling back to I5/I6:M6 contract block, then sheet title
             default_camp_name = sheet.title if sheet.title else "Campaign"
-            raw_campaign_id = get_val(col_campaign_id if col_campaign_id != -1 else 2, "")
+            raw_campaign_id = (
+                (get_val(col_campaign_id, "") if col_campaign_id != -1 else "")
+                or (contract_meta.get("campaign_id") or "")
+            )
             try:
                 campaign_id = int(re.sub(r"\D", "", raw_campaign_id) or abs(hash(sheet.title)) % 100000000 or 36796573)
             except Exception:
                 campaign_id = abs(hash(sheet.title)) % 100000000 or 36796573
 
-            campaign_name = get_val(col_campaign_name if col_campaign_name != -1 else 3, default_camp_name)
+            campaign_name = get_val(col_campaign_name, "") if col_campaign_name != -1 else ""
             if not campaign_name or campaign_name.lower() in ["campaign", "placements", "sheet1"]:
-                campaign_name = sheet.title
+                campaign_name = contract_meta.get("campaign_name") or default_camp_name
 
-            raw_adv_id = get_val(col_adv_id, "8803572")
+            raw_adv_id = (
+                (get_val(col_adv_id, "") if col_adv_id != -1 else "")
+                or (contract_meta.get("advertiser_id") or "")
+                or "8803572"
+            )
             try:
                 adv_id = int(re.sub(r"\D", "", raw_adv_id) or 8803572)
             except Exception:
                 adv_id = 8803572
-            adv_name = get_val(col_adv_name, "Ford Vietnam Display")
+            adv_name = (
+                (get_val(col_adv_name, "") if col_adv_name != -1 else "")
+                or (contract_meta.get("advertiser_name") or "")
+                or "Ford Vietnam Display"
+            )
 
             declared_dim = normalize_dimension(raw_dim) or raw_dim
             tag_html = raw_tag

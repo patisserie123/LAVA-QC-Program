@@ -102,3 +102,41 @@ def test_campaign_deletion(tmp_path):
     # Cascade check deletion
     checks_after = database.get_campaign_checks(99999, db_path=db_file)
     assert len(checks_after) == 0
+
+
+def test_per_campaign_check_num_resolution(tmp_path):
+    db_file = tmp_path / "test_check_num.db"
+    database.init_db(db_file)
+
+    database.upsert_campaign(101, "output/101", campaign_json_path="output/101/campaign_101.json", db_path=db_file)
+    database.upsert_campaign(202, "output/202", campaign_json_path="output/202/campaign_202.json", db_path=db_file)
+
+    database.insert_check(
+        campaign_id=101,
+        check_date="2026-11-18T15:00:00Z",
+        check_scope="FULL",
+        check_result="PASS",
+        report_path="output/101/checks/1/report_campaign101_check1.json",
+        summary_path="output/101/checks/1/summary_campaign101_check1.md",
+        check_num=1,
+        db_path=db_file,
+    )
+    database.insert_check(
+        campaign_id=202,
+        check_date="2026-11-18T15:05:00Z",
+        check_scope="FULL",
+        check_result="FAIL",
+        report_path="output/202/checks/1/report_campaign202_check1.json",
+        summary_path="output/202/checks/1/summary_campaign202_check1.md",
+        check_num=1,
+        db_path=db_file,
+    )
+
+    c101 = database.get_check(101, 1, db_path=db_file)
+    c202 = database.get_check(202, 1, db_path=db_file)
+    assert c101 is not None and c101["check_num"] == 1
+    assert c101["report_path"].endswith("report_campaign101_check1.json")
+    assert c202 is not None and c202["check_num"] == 1
+    assert c202["report_path"].endswith("report_campaign202_check1.json")
+    assert database.get_next_check_num(101, db_path=db_file) == 2
+    assert database.get_next_check_num(202, db_path=db_file) == 2

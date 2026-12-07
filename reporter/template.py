@@ -65,6 +65,7 @@ class Placement:
     pre_check_tag_dimension: Optional[str] = None
     pre_check_error: Optional[str] = None  # e.g. "Missing required DCM attribute: data-dcm-placement"
     outcome: str = "SUCCESS"            # 'SUCCESS' | 'NO_CREATIVE_DISCOVERED' | 'CAPTURE_FAILURE' | 'TIMEOUT' | 'PARTIAL_SUCCESS'
+    sheet_name: str = ""
 
 
 @dataclass
