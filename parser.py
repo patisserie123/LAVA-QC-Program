@@ -16,38 +16,24 @@ from bs4 import BeautifulSoup
 import openpyxl
 
 from catalog import detect_campaign_type, detect_target_model, resolve_series
-
-# 13 DCM attributes commonly found on standard CM360 <ins class='dcmads' ...> tags
-DCM_CORE_ATTRIBUTES = [
-    "class",
-    "style",
-    "data-dcm-placement",
-    "data-dcm-rendering-mode",
-    "data-dcm-https-only",
-]
-
-DIMENSION_PATTERN = re.compile(r"(\d+)\s*[xX*×]\s*(\d+)")
-STYLE_DIM_PATTERN = re.compile(r"width:\s*(\d+)px.*height:\s*(\d+)px", re.IGNORECASE)
+from config import DCM_CORE_ATTRIBUTES, DIMENSION_PATTERN, STYLE_DIM_PATTERN
+from models import ParsedPlacement
 
 
-@dataclass
-class ParsedPlacement:
-    placement_id: int
-    placement_name: str
-    declared_dimension: str
-    tag_html: str
-    campaign_id: int
-    campaign_name: str
-    advertiser_id: int
-    advertiser_name: str
-    series_raw: Optional[str]
-    series_canonical: Optional[str]
-    sheet_name: str = ""
-    pre_check_passed: bool = True
-    pre_check_excel_dimension: Optional[str] = None
-    pre_check_tag_dimension: Optional[str] = None
-    pre_check_error: Optional[str] = None
-    failures: list[str] = field(default_factory=list)
+DCM_PLACEMENT_PATTERN = re.compile(r"data-dcm-placement=['\"][^'\"]*?\.(\d+)['\"]", re.IGNORECASE)
+
+
+def extract_dcm_placement_id(tag_html: str) -> Optional[int]:
+    """Extracts DCM placement ID from data-dcm-placement='.../B....<PLACEMENT_ID>' attribute."""
+    if not tag_html:
+        return None
+    match = DCM_PLACEMENT_PATTERN.search(tag_html)
+    if match:
+        try:
+            return int(match.group(1))
+        except ValueError:
+            pass
+    return None
 
 
 def normalize_dimension(dim_str: Optional[str]) -> Optional[str]:

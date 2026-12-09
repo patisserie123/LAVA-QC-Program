@@ -26,9 +26,12 @@ else
     exit 1
 fi
 
-# 2. First-Run Verification: Playwright Chromium binaries
+# 2. First-Run Verification: Playwright Chromium binaries & Database initialization
 echo "Verifying Playwright browser binaries..."
 python -m playwright install chromium
+
+echo "Initializing SQLite database index..."
+python -c "import database; database.ensure_db_exists()"
 
 # 3. Boot FastAPI backend via uvicorn & open browser
 echo "Starting QC Engine on http://localhost:8000 ..."

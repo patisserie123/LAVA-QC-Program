@@ -12,7 +12,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Optional
 
-DB_FILE = Path(__file__).parent / "qc.db"
+from config import DB_FILE
 
 
 def get_connection(db_path: Path | str = DB_FILE) -> sqlite3.Connection:
@@ -76,8 +76,9 @@ def init_db(db_path: Path | str = DB_FILE) -> None:
     conn.close()
 
 
-# Ensure database and tables exist
-init_db(DB_FILE)
+def ensure_db_exists(db_path: Path | str = DB_FILE) -> None:
+    """Create and initialize the SQLite database if it does not exist yet."""
+    init_db(db_path)
 
 
 def upsert_campaign(

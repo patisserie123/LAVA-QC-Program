@@ -19,9 +19,12 @@ if exist .venv (
     pip install -r requirements.txt
 )
 
-REM 2. Verify Playwright Chromium
+REM 2. Verify Playwright Chromium & Database initialization
 echo Verifying Playwright browser binaries...
 python -m playwright install chromium
+
+echo Initializing SQLite database index...
+python -c "import database; database.ensure_db_exists()"
 
 REM 3. Boot backend and open default browser
 echo Starting QC Engine on http://localhost:8000 ...

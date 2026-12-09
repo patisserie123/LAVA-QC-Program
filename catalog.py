@@ -32,6 +32,11 @@ OFFICIAL_MODELS = [
     "Transit",
 ]
 
+# Maps sub-models/variants to their parent campaign model family
+MODEL_FAMILY_MAP = {
+    "Ranger Raptor": "Ranger",
+}
+
 # Placement suffix & Series mapping
 FORD_SERIES_ALIAS_MAP = {
     # Ranger
@@ -57,8 +62,12 @@ FORD_SERIES_ALIAS_MAP = {
     "TITANIUMX": "Titanium X",
     "LIMITED": "Limited",
     "PREMIUM": "Premium",
+    #Transit
     "PREMIUM 18S": "Premium",
     "PREMIUM 18S_": "Premium",
+    "PREMIUM 16S": "Premium",
+    "PREMIUM 16S_": "Premium",
+    "New KV": "New KV",
     # Generic / Multi-trim
     "OTHER VARIANT": "Other Variant",
     "OTHER VARIANTS": "Other Variant",
@@ -127,17 +136,21 @@ def resolve_series(placement_name: str) -> tuple[Optional[str], Optional[str]]:
 
 def detect_campaign_type(name: str) -> str:
     """
-    Determines if campaign/placement is RAQ or TD. Defaults to RAQ.
+    Determines if campaign/placement is RAQ or TD.
+    Returns 'undefined' if unable to determine.
     """
     lower = strip_diacritics(name.lower())
     if "_td" in lower or "-td" in lower or "test_drive" in lower or "testdrive" in lower or "lai thu" in lower:
         return "TD"
-    return "RAQ"
+    if "_raq" in lower or "-raq" in lower or "bao gia" in lower or "quote" in lower:
+        return "RAQ"
+    return "undefined"
 
 
 def detect_target_model(name: str) -> str:
     """
     Infers target vehicle model from campaign name or placement name.
+    Returns 'undefined' if unable to determine.
     """
     lower = name.lower()
     if "raptor" in lower:
@@ -152,7 +165,7 @@ def detect_target_model(name: str) -> str:
         return "Explorer"
     if "transit" in lower:
         return "Transit"
-    return "Ranger"  # Default fallback
+    return "undefined"
 
 
 def has_cta_match(text: str, campaign_type: str) -> bool:
@@ -181,6 +194,19 @@ def classify_cta_intent(text: str) -> Optional[str]:
             return "TD"
 
     return None
+
+
+def decode_landing_url(url: str) -> tuple[str, bool]:
+    """Decodes DoubleClick adclick wrapper URLs to extract the final adurl parameter."""
+    try:
+        parsed = urlparse(url)
+        if "adclick.g.doubleclick.net" in parsed.netloc:
+            qs = parse_qs(parsed.query)
+            if "adurl" in qs and qs["adurl"]:
+                return unquote(qs["adurl"][0]).strip(), True
+    except Exception:
+        pass
+    return url, False
 
 
 def parse_landing_page(url: Optional[str]) -> dict[str, Optional[str]]:

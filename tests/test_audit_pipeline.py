@@ -8,6 +8,7 @@ import asyncio
 from pathlib import Path
 import pytest
 
+import audit_service
 from audit_service import run_full_audit
 import database
 
@@ -54,7 +55,7 @@ async def test_end_to_end_audit_pipeline():
 
     # Verify generated files on disk
     check_id = report["check_id"]
-    output_dir = Path("output") / "36796573"
+    output_dir = audit_service.OUTPUT_DIR / "36796573"
     camp_json = output_dir / "campaign_36796573.json"
     report_json = output_dir / "checks" / str(check_id) / f"report_campaign36796573_check{check_id}.json"
     summary_md = output_dir / "checks" / str(check_id) / f"summary_campaign36796573_check{check_id}.md"

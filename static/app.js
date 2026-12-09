@@ -880,10 +880,15 @@ document.addEventListener('DOMContentLoaded', () => {
       failureHtml = `<ul class="table-failure-list">${items}</ul>`;
     }
 
+    const folderPathHtml = p.folder_path
+      ? `<div class="muted-text" style="font-size:0.7rem;font-family:monospace;margin-top:2px;color:#64748b;" title="Local disk directory">📁 ${p.folder_path}</div>`
+      : '';
+
     tr.innerHTML = `
       <td class="table-placement-cell">
         <strong>${p.placement_id}</strong>
         <div class="muted-text" style="font-size:0.75rem;">${p.placement_name}</div>
+        ${folderPathHtml}
       </td>
       <td>${p.declared_dimension}</td>
       <td>${seriesText}</td>
@@ -1176,12 +1181,17 @@ document.addEventListener('DOMContentLoaded', () => {
           creativesInfo += `</div>`;
         }
 
+        const pFolderHtml = p.folder_path
+          ? `<div class="muted-text" style="font-size:0.7rem;font-family:monospace;margin-top:2px;color:#64748b;" title="Local disk directory">📁 ${p.folder_path}</div>`
+          : '';
+
         html += `
           <div class="placement-item">
             <div class="placement-item-header">
               <span><strong>Placement ${p.placement_id}</strong> (${p.declared_dimension}) ${pIcon}</span>
               <span class="muted-text">${p.failures && p.failures.length > 0 ? p.failures[0] : 'All checks passed'}</span>
             </div>
+            ${pFolderHtml}
             ${creativesInfo}
           </div>
         `;

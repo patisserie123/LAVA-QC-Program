@@ -16,74 +16,12 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 from catalog import has_cta_match
-
-
-# ──────────────────────────────────────────────
-#  Data structures (mirrors report.json schema)
-# ──────────────────────────────────────────────
-
-@dataclass
-class Creative:
-    creative_id: int
-    rotation_percentage: float
-    rendered_dimension: str
-    adsafe_observed: bool
-    landing_page_url: Optional[str]
-    landing_page_model: Optional[str]
-    landing_page_series: Optional[str]
-    landing_page_type: Optional[str]   # 'RAQ' | 'TD' | None
-    cta_text: Optional[str]
-    cta_intent: Optional[str]          # 'RAQ' | 'TD' | None
-    screenshot_path: Optional[str]
-    extracted_texts: list[str] = field(default_factory=list)
-    rotation_fraction: Optional[str] = None
-    ocr_status: str = "not_run"
-    ocr_error: Optional[str] = None
-    ocr_error_code: Optional[str] = None
-
-
-@dataclass
-class Placement:
-    placement_id: int
-    placement_name: str
-    series_raw: Optional[str]
-    series_canonical: Optional[str]    # None → "No series"
-    declared_dimension: str
-    tag_path: str
-    pre_check_passed: bool
-    verdict: str                        # 'PASS' | 'FAIL'
-    failures: list[str] = field(default_factory=list)
-    creatives: list[Creative] = field(default_factory=list)
-    # Pre-check only fields (populated when pre_check_passed is False)
-    pre_check_excel_dimension: Optional[str] = None
-    pre_check_tag_dimension: Optional[str] = None
-    pre_check_error: Optional[str] = None  # e.g. "Missing required DCM attribute: data-dcm-placement"
-    outcome: str = "SUCCESS"            # 'SUCCESS' | 'NO_CREATIVE_DISCOVERED' | 'CAPTURE_FAILURE' | 'TIMEOUT' | 'PARTIAL_SUCCESS'
-    sheet_name: str = ""
-
-
-@dataclass
-class CheckReport:
-    check_id: int
-    campaign_id: int
-    campaign_name: str
-    advertiser_id: int
-    advertiser_name: str
-    target_model: str
-    campaign_type: str                  # 'RAQ' | 'TD'
-    check_date: str                     # ISO-8601
-    check_scope: str                    # 'FULL' | 'PARTIAL'
-    check_result: str                   # 'PASS' | 'FAIL'
-    total_placements: int
-    passed_placements: int
-    failed_placements: int
-    placements: list[Placement] = field(default_factory=list)
+from models import CheckReport, Creative, Placement
 
 
 # ──────────────────────────────────────────────
@@ -234,6 +172,26 @@ def _format_extracted_text(texts: list[str]) -> list[str]:
     return lines
 
 
+def _format_placement_tag(p: Placement) -> list[str]:
+    """Returns markdown lines containing the full placement HTML + JS tag string."""
+    tag_str = (p.tag_html or "").strip()
+    if not tag_str and p.tag_path:
+        tag_file = Path(p.tag_path)
+        if tag_file.exists() and tag_file.is_file():
+            try:
+                tag_str = tag_file.read_text(encoding="utf-8").strip()
+            except Exception:
+                tag_str = ""
+    if not tag_str:
+        return []
+    return [
+        "- Placement Tag:",
+        "```html",
+        tag_str,
+        "```",
+    ]
+
+
 # ──────────────────────────────────────────────
 #  Series breakdown helper
 # ──────────────────────────────────────────────
@@ -321,6 +279,7 @@ def render_summary(report: CheckReport) -> str:
                 f"(Dimension: {p.declared_dimension} | Series: {_series_label(p)})"
             )
             lines.append("- Overall Result: ✅ PASS")
+            lines += _format_placement_tag(p)
             lines.append(f"- Discovered Creatives: {n_creatives} rotating {creative_word}.")
             for c in p.creatives:
                 rot_str = _fmt_rotation(c)
@@ -345,6 +304,7 @@ def render_summary(report: CheckReport) -> str:
                 f"(Dimension: {p.declared_dimension} | Series: {_series_label(p)})"
             )
             lines.append(f"- Overall Result: ❌ FAIL")
+            lines += _format_placement_tag(p)
 
             # ── Pre-check failure path ──────────────────────────────────
             if not p.pre_check_passed:
@@ -479,6 +439,10 @@ def load_report_from_json(json_path: str | Path) -> CheckReport:
             pre_check_excel_dimension=pd.get("pre_check_excel_dimension"),
             pre_check_tag_dimension=pd.get("pre_check_tag_dimension"),
             pre_check_error=pd.get("pre_check_error"),
+            outcome=pd.get("outcome", "SUCCESS"),
+            sheet_name=pd.get("sheet_name"),
+            folder_path=pd.get("folder_path"),
+            tag_html=pd.get("tag_html"),
         )
         placements.append(p)
 

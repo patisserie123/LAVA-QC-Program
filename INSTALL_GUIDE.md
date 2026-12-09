@@ -1,41 +1,27 @@
 # Installation & Environment Setup Guide
 
-This guide details all prerequisites, system libraries, Python virtual environment setup, and package dependencies required to run the Banner QC Automation tool on macOS.
+This guide details all prerequisites, system dependencies, Python virtual environment setup, and package dependencies required to run the Advertising Banner QC Engine on macOS and Windows.
 
 ---
 
-## 1. System Requirements (macOS)
+## 1. System Requirements
 
-### 1.1 Homebrew
+### 1.1 Homebrew (macOS)
 If Homebrew is not already installed:
 ```bash
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
 
 ### 1.2 System Dependencies
-Install Python 3, Tesseract OCR (with Vietnamese language training data), and MySQL client libraries:
+Install Python 3 (Python 3.10+ recommended):
 
 ```bash
-# Install Python 3 (if needed)
+# macOS via Homebrew
 brew install python@3.11
-
-# Install Tesseract OCR engine and language data
-brew install tesseract
-brew install tesseract-lang
-
-# Verify Tesseract installation and Vietnamese support
-tesseract --version
-tesseract --list-langs | grep -E "eng|vie"
 ```
-*(Note: `vie` indicates Vietnamese language data for Tesseract, essential because banner text and CTAs are in Vietnamese).*
 
-### 1.3 MySQL Server (Local or Remote)
-Ensure MySQL server is installed and running, or obtain credentials to your remote MySQL server:
-```bash
-# Optional: install and start local MySQL if not already running
-brew install mysql
-brew services start mysql
-```
+> [!NOTE]
+> **Zero-Config Database**: The QC Engine uses Python's built-in `sqlite3` module to manage `qc.db`. No separate database server (such as MySQL or PostgreSQL) is required.
 
 ---
 
@@ -58,7 +44,7 @@ pip install --upgrade pip
 
 ---
 
-## 3. Python Package Dependencies
+## 3. Python Package Dependencies & OCR Backends
 
 Install all project dependencies into the virtual environment:
 
@@ -66,47 +52,69 @@ Install all project dependencies into the virtual environment:
 pip install -r requirements.txt
 ```
 
+### OCR Infrastructure Support
+The QC Engine supports multi-backend OCR with intelligent fallback:
+1. **Apple Vision Framework (macOS)**: Native high-speed OCR provided by `pyobjc-framework-Vision` (no external binaries required).
+2. **EasyOCR**: Pure Python/PyTorch OCR for fallback text extraction.
+3. **Gemini Vision API**: Cloud Multimodal LLM text extraction via `google-genai`.
+
 ### `requirements.txt` Contents
 ```text
+fastapi>=0.110.0
+uvicorn[standard]>=0.28.0
 openpyxl>=3.1.2
 beautifulsoup4>=4.12.3
-playwright>=1.49.0
+playwright>=1.42.0
 imagehash>=4.3.1
-Pillow>=10.4.0
-pytesseract>=0.3.13
-google-generativeai>=0.8.3
-mysql-connector-python>=9.1.0
+pillow>=10.2.0
+python-multipart>=0.0.9
+python-dotenv>=1.0.1
+google-genai>=0.1.0
+easyocr>=1.7.0
+pyobjc-framework-Vision>=13.0; sys_platform == "darwin"
+pyobjc-framework-Quartz>=13.0; sys_platform == "darwin"
 ```
 
 ---
 
 ## 4. Playwright Browser Binaries Installation
 
-After installing the `playwright` Python package, install the required headless Chromium browser binary:
+After installing dependencies, install the required headless Chromium browser binary:
 
 ```bash
 # While .venv is activated
-playwright install chromium
+python -m playwright install chromium
 ```
 
 ---
 
-## 5. Verification Checklist
+## 5. One-Click Desktop Launchers
 
-Run this quick test script to confirm all dependencies are operational:
+The repository includes pre-built desktop launcher scripts:
+- **macOS**: Double-click `start_app.command` (or run `./start_app.command` in Terminal).
+- **Windows**: Double-click `start_app.bat`.
+
+These scripts automatically verify `.venv`, install Chromium binaries if missing, verify/initialize the SQLite database (`qc.db`), launch Uvicorn, and open `http://localhost:8000` in your default browser.
+
+---
+
+## 6. Verification Checklist
+
+Run this verification check to confirm all system components and dependencies are operational:
 
 ```bash
-.venv/bin/python3 -c "
+.venv/bin/python -c "
 import openpyxl
 import bs4
 import playwright
 import imagehash
 import PIL
-import pytesseract
-import mysql.connector
-import google.generativeai
+import fastapi
+import uvicorn
+import sqlite3
+import database
 
-print('✅ All Python modules successfully imported!')
-print('Tesseract languages:', pytesseract.get_languages())
+database.ensure_db_exists()
+print('✅ All core Python modules and SQLite database successfully verified!')
 "
 ```

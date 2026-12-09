@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import re
 from typing import Any, Optional
-from catalog import has_cta_match
-from reporter.template import Creative, Placement
+from catalog import FORD_SERIES_ALIAS_MAP, MODEL_FAMILY_MAP, OFFICIAL_MODELS, has_cta_match
+from models import Creative, Placement
 
 
 def evaluate_placement_checks(
@@ -72,7 +72,7 @@ def evaluate_placement_checks(
             if not has_cta_match(full_ocr_text, campaign_type):
                 failures.append(
                     f"Check 4 (Text & CTA): Creative {c_id}: Banner text found but no '{campaign_type}' "
-                    f"CTA detected. Extracted: {c.extracted_texts[:5]}"
+                    f"CTA detected."
                 )
 
         # ── Check 5: Campaign Type & CTA Alignment ───────────────
@@ -89,10 +89,16 @@ def evaluate_placement_checks(
             )
 
         # ── Check 6: Vehicle Model Match ─────────────────────────
-        # Landing page model check
+        # Landing page model check (with Ranger Raptor -> Ranger family equivalence)
+        target_family = MODEL_FAMILY_MAP.get(target_model, target_model).strip().lower()
         if c.landing_page_model:
             lp_model_clean = c.landing_page_model.strip().lower()
-            if target_model_clean not in lp_model_clean and lp_model_clean not in target_model_clean:
+            lp_family = MODEL_FAMILY_MAP.get(c.landing_page_model.strip(), c.landing_page_model).strip().lower()
+            if (
+                target_model_clean not in lp_model_clean
+                and lp_model_clean not in target_model_clean
+                and target_family != lp_family
+            ):
                 failures.append(
                     f"Check 6 (Model Match): Creative {c_id}: Landing page URL specifies the "
                     f"'{c.landing_page_model}' model. The campaign requires the '{target_model}' model."
@@ -101,10 +107,16 @@ def evaluate_placement_checks(
         # Banner creative text check for model
         if c.extracted_texts:
             full_text = " ".join(c.extracted_texts).lower()
-            other_known_models = ["everest", "ranger", "territory", "explorer", "transit"]
+            other_known_models = [m.lower() for m in OFFICIAL_MODELS]
             # Flag if an explicitly different model is prominently stated
             for other_m in other_known_models:
-                if other_m in full_text and other_m != target_model_clean and target_model_clean not in full_text:
+                other_family = MODEL_FAMILY_MAP.get(other_m.title(), other_m).lower()
+                if (
+                    other_m in full_text
+                    and other_m != target_model_clean
+                    and other_family != target_family
+                    and target_model_clean not in full_text
+                ):
                     failures.append(
                         f"Check 6 (Model Match): Creative {c_id}: Banner creative text mentions '{other_m.title()}', "
                         f"expected target model '{target_model}'."
@@ -112,35 +124,31 @@ def evaluate_placement_checks(
                     break
 
         # ── Check 7: Vehicle Series Match ────────────────────────
-        # Plan rules:
-        # • If '?series=' exists in the landing URL, it must match canonical series.
-        # • If '?series=' is absent, passes if Check 6 passes (covers Sub-variants, No Series, Other Variant).
-        # • Fallback for Specific Series: If '?series=' is absent and series is specific, banner creative text must contain the series name.
+        # Omitting series in banner text or landing page is valid.
+        # Only fail if landing page or banner text explicitly specifies a conflicting series.
         if canonical_series and canonical_series.lower() not in ["no series", "other variant"]:
+            can_series_clean = canonical_series.strip().lower()
             if c.landing_page_series:
                 lp_series_clean = c.landing_page_series.strip().lower()
-                can_series_clean = canonical_series.strip().lower()
                 if lp_series_clean != can_series_clean and can_series_clean not in lp_series_clean:
                     failures.append(
                         f"Check 7 (Series Match): Creative {c_id}: Landing page specifies '{c.landing_page_series}' "
                         f"series, expected '{canonical_series}'."
                     )
-            else:
-                # '?series=' is absent in URL -> check fallback on banner extracted text
-                if c.extracted_texts:
-                    full_banner_text = " ".join(c.extracted_texts).lower()
-                    if canonical_series.lower() not in full_banner_text:
-                        # Allow minor abbreviations like WT for Wildtrak if present
-                        alias_found = False
-                        if canonical_series.lower() == "wildtrak" and "wt" in full_banner_text.split():
-                            alias_found = True
-                        elif canonical_series.lower() == "raptor" and "rt" in full_banner_text.split():
-                            alias_found = True
-                        if not alias_found:
+
+            if c.extracted_texts:
+                full_banner_text = " ".join(c.extracted_texts).lower()
+                for alias_key, alias_canonical in FORD_SERIES_ALIAS_MAP.items():
+                    alias_can_lower = alias_canonical.lower()
+                    if alias_can_lower in ["other variant", can_series_clean]:
+                        continue
+                    if re.search(rf"\b{re.escape(alias_key.lower())}\b", full_banner_text):
+                        if alias_can_lower not in can_series_clean and can_series_clean not in alias_can_lower:
                             failures.append(
-                                f"Check 7 (Series Match): Creative {c_id}: Landing page query omits series, and "
-                                f"banner text does not mention '{canonical_series}'."
+                                f"Check 7 (Series Match): Creative {c_id}: Creative specifies '{alias_canonical}' "
+                                f"series, expected '{canonical_series}'."
                             )
+                            break
 
     verdict = "FAIL" if failures else "PASS"
     return verdict, failures

@@ -33,7 +33,7 @@ from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 
 from catalog import classify_cta_intent, detect_campaign_type, parse_landing_page
 from ocr_service import run_ocr_async
-from reporter.template import Creative, Placement
+from models import Creative, Placement
 
 logger = logging.getLogger(__name__)
 

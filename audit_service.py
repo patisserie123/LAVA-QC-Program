@@ -18,10 +18,12 @@ import tempfile
 from typing import Any, Callable, Optional
 
 from catalog import detect_campaign_type, detect_target_model
+from config import SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID
 import database
-from parser import ParsedPlacement, parse_excel_media_plan, validate_dcm_tag_syntax, extract_tag_dimension
+from models import CheckReport, Creative, Placement
+from parser import ParsedPlacement, parse_excel_media_plan, validate_dcm_tag_syntax, extract_tag_dimension, extract_dcm_placement_id
 from qc_engine import evaluate_placement_checks
-from reporter.template import CheckReport, Creative, Placement, render_summary, write_summary
+from reporter.template import render_summary, write_summary
 from runner import audit_single_placement
 
 OUTPUT_DIR = Path(__file__).parent / "output"
@@ -111,6 +113,8 @@ async def test_single_tag(
     # Pre-check
     syntax_ok, syntax_err = validate_dcm_tag_syntax(tag_html)
     tag_dim = extract_tag_dimension(tag_html)
+    extracted_pid = extract_dcm_placement_id(tag_html)
+    placement_id = extracted_pid if extracted_pid is not None else SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID
 
     # Analyze dimension from the tag itself:
     # If declared_dim is omitted, empty, or "auto", use tag_dim directly
@@ -142,7 +146,7 @@ async def test_single_tag(
         failures.append(f"Pre-Check: {dim_err}")
 
     placement = Placement(
-        placement_id=99999999,
+        placement_id=placement_id,
         placement_name="Single_Tag_Test",
         series_raw=None,
         series_canonical=None,
@@ -155,6 +159,8 @@ async def test_single_tag(
         pre_check_excel_dimension=effective_dim,
         pre_check_tag_dimension=tag_dim,
         pre_check_error=pre_check_error,
+        folder_path="output/preview",
+        tag_html=tag_html,
     )
 
     if pre_check_passed:
@@ -162,7 +168,7 @@ async def test_single_tag(
         try:
             creatives, err = await asyncio.wait_for(
                 audit_single_placement(
-                    placement_id=99999999,
+                    placement_id=placement_id,
                     placement_name="Single_Tag_Test",
                     declared_dimension=effective_dim,
                     tag_html=tag_html,
@@ -225,6 +231,27 @@ async def test_single_tag(
     return res
 
 
+def resolve_campaign_model_and_type(campaign_name: str, placements: list[ParsedPlacement]) -> tuple[str, str]:
+    """Resolves target_model and campaign_type, using placement names as fallback if campaign_name alone returns 'undefined'."""
+    t_model = detect_target_model(campaign_name)
+    if t_model == "undefined":
+        for p in placements:
+            m = detect_target_model(p.placement_name)
+            if m != "undefined":
+                t_model = m
+                break
+
+    c_type = detect_campaign_type(campaign_name)
+    if c_type == "undefined":
+        for p in placements:
+            ct = detect_campaign_type(p.placement_name)
+            if ct != "undefined":
+                c_type = ct
+                break
+
+    return t_model, c_type
+
+
 async def run_full_audit(
     excel_path: Path,
     concurrency: int = 8,
@@ -238,71 +265,72 @@ async def run_full_audit(
     """
     database.init_db()
 
-    parsed_list = parse_excel_media_plan(excel_path)
-    if not parsed_list:
-        raise ValueError("No valid placements could be parsed from the Excel file.")
+    try:
+        parsed_list = parse_excel_media_plan(excel_path)
+        if not parsed_list:
+            raise ValueError("No valid placements could be parsed from the Excel file.")
 
-    # Group placements by campaign_id
-    campaign_groups: dict[int, list[ParsedPlacement]] = {}
-    for p in parsed_list:
-        campaign_groups.setdefault(p.campaign_id, []).append(p)
+        # Group placements by campaign_id
+        campaign_groups: dict[int, list[ParsedPlacement]] = {}
+        for p in parsed_list:
+            campaign_groups.setdefault(p.campaign_id, []).append(p)
 
-    def _next_check_id(cid: int) -> int:
-        checks_dir = OUTPUT_DIR / str(cid) / "checks"
-        fs_next = 1
-        if checks_dir.exists():
-            existing = [int(p.name) for p in checks_dir.iterdir() if p.is_dir() and p.name.isdigit()]
-            fs_next = max(existing, default=0) + 1
-        return max(fs_next, database.get_next_check_num(cid))
+        def _next_check_id(cid: int) -> int:
+            checks_dir = OUTPUT_DIR / str(cid) / "checks"
+            fs_next = 1
+            if checks_dir.exists():
+                existing = [int(p.name) for p in checks_dir.iterdir() if p.is_dir() and p.name.isdigit()]
+                fs_next = max(existing, default=0) + 1
+            return max(fs_next, database.get_next_check_num(cid))
 
-    total_workbook_placements = len(parsed_list)
-    campaigns_meta = []
-    for cid, plist in campaign_groups.items():
-        c_name = plist[0].campaign_name
-        campaigns_meta.append({
-            "campaign_id": cid,
-            "campaign_name": c_name,
-            "target_model": detect_target_model(c_name),
-            "campaign_type": detect_campaign_type(c_name),
-            "check_id": _next_check_id(cid),
-            "total_placements": len(plist),
-        })
+        total_workbook_placements = len(parsed_list)
+        campaigns_meta = []
+        for cid, plist in campaign_groups.items():
+            c_name = plist[0].campaign_name
+            t_model, c_type = resolve_campaign_model_and_type(c_name, plist)
+            campaigns_meta.append({
+                "campaign_id": cid,
+                "campaign_name": c_name,
+                "target_model": t_model,
+                "campaign_type": c_type,
+                "check_id": _next_check_id(cid),
+                "total_placements": len(plist),
+            })
 
-    primary_campaign = campaigns_meta[0]
+        primary_campaign = campaigns_meta[0]
 
-    if on_event:
-        on_event("start", {
-            "campaign_id": primary_campaign["campaign_id"],
-            "campaign_name": primary_campaign["campaign_name"],
-            "target_model": primary_campaign["target_model"],
-            "campaign_type": primary_campaign["campaign_type"],
-            "check_id": primary_campaign["check_id"],
-            "total_campaigns": len(campaign_groups),
-            "total_placements": total_workbook_placements,
-            "campaigns": campaigns_meta,
-        })
+        if on_event:
+            on_event("start", {
+                "campaign_id": primary_campaign["campaign_id"],
+                "campaign_name": primary_campaign["campaign_name"],
+                "target_model": primary_campaign["target_model"],
+                "campaign_type": primary_campaign["campaign_type"],
+                "check_id": primary_campaign["check_id"],
+                "total_campaigns": len(campaign_groups),
+                "total_placements": total_workbook_placements,
+                "campaigns": campaigns_meta,
+            })
 
-    semaphore = asyncio.Semaphore(concurrency)
-    last_report_dict = {}
-    campaign_results_summary = []
+        semaphore = asyncio.Semaphore(concurrency)
+        last_report_dict = {}
+        campaign_results_summary = []
 
-    for campaign_id, c_placements in campaign_groups.items():
-        campaign_name = c_placements[0].campaign_name
-        advertiser_id = c_placements[0].advertiser_id
-        advertiser_name = c_placements[0].advertiser_name
-        target_model = detect_target_model(campaign_name)
-        campaign_type = detect_campaign_type(campaign_name)
+        for campaign_id, c_placements in campaign_groups.items():
+            campaign_name = c_placements[0].campaign_name
+            advertiser_id = c_placements[0].advertiser_id
+            advertiser_name = c_placements[0].advertiser_name
+            target_model, campaign_type = resolve_campaign_model_and_type(campaign_name, c_placements)
 
-        # Setup directories for this campaign
-        camp_dir = OUTPUT_DIR / str(campaign_id)
-        camp_dir.mkdir(parents=True, exist_ok=True)
-        checks_base = camp_dir / "checks"
-        checks_base.mkdir(parents=True, exist_ok=True)
+            # Setup directories for this campaign
+            camp_dir = OUTPUT_DIR / str(campaign_id)
+            camp_dir.mkdir(parents=True, exist_ok=True)
+            checks_base = camp_dir / "checks"
+            checks_base.mkdir(parents=True, exist_ok=True)
 
-        check_id = _next_check_id(campaign_id)
+            check_id = _next_check_id(campaign_id)
 
-        check_dir = checks_base / str(check_id)
-        check_dir.mkdir(parents=True, exist_ok=True)
+            check_dir = checks_base / str(check_id)
+            check_dir.mkdir(parents=True, exist_ok=True)
 
         if on_event:
             on_event("campaign_start", {
@@ -339,6 +367,8 @@ async def run_full_audit(
                     pre_check_tag_dimension=p_data.pre_check_tag_dimension,
                     pre_check_error=p_data.pre_check_error,
                     sheet_name=p_data.sheet_name,
+                    folder_path=f"output/{campaign_id}/checks/{check_id}/{p_data.placement_id}",
+                    tag_html=p_data.tag_html,
                 )
 
                 # Fast Pre-Browser Fail Rule: If pre-check failed, skip browser!
@@ -428,6 +458,9 @@ async def run_full_audit(
                     pre_check_excel_dimension=p_fallback.pre_check_excel_dimension,
                     pre_check_tag_dimension=p_fallback.pre_check_tag_dimension,
                     pre_check_error=str(res),
+                    sheet_name=p_fallback.sheet_name,
+                    folder_path=f"output/{campaign_id}/checks/{check_id}/{p_fallback.placement_id}",
+                    tag_html=p_fallback.tag_html,
                 )
                 final_placements.append(fallback_obj)
             else:
@@ -537,17 +570,25 @@ async def run_full_audit(
 
         last_report_dict = report_dict
 
-    overall_workbook_verdict = "PASS" if all(c["verdict"] == "PASS" for c in campaign_results_summary) else "FAIL"
+        overall_workbook_verdict = "PASS" if all(c["verdict"] == "PASS" for c in campaign_results_summary) else "FAIL"
 
-    if on_event:
-        on_event("complete", {
-            "check_id": last_report_dict.get("check_id", 1),
-            "campaign_id": last_report_dict.get("campaign_id", primary_campaign["campaign_id"]),
-            "verdict": overall_workbook_verdict,
-            "total": total_workbook_placements,
-            "report_path": str(last_report_dict and (OUTPUT_DIR / str(last_report_dict["campaign_id"]) / "checks" / str(last_report_dict["check_id"]) / f"report_campaign{last_report_dict['campaign_id']}_check{last_report_dict['check_id']}.json")),
-            "summary_path": str(last_report_dict and (OUTPUT_DIR / str(last_report_dict["campaign_id"]) / "checks" / str(last_report_dict["check_id"]) / f"summary_campaign{last_report_dict['campaign_id']}_check{last_report_dict['check_id']}.md")),
-            "campaigns": campaign_results_summary,
-        })
+        if on_event:
+            on_event("complete", {
+                "check_id": last_report_dict.get("check_id", 1),
+                "campaign_id": last_report_dict.get("campaign_id", primary_campaign["campaign_id"]),
+                "verdict": overall_workbook_verdict,
+                "total": total_workbook_placements,
+                "report_path": str(last_report_dict and (OUTPUT_DIR / str(last_report_dict["campaign_id"]) / "checks" / str(last_report_dict["check_id"]) / f"report_campaign{last_report_dict['campaign_id']}_check{last_report_dict['check_id']}.json")),
+                "summary_path": str(last_report_dict and (OUTPUT_DIR / str(last_report_dict["campaign_id"]) / "checks" / str(last_report_dict["check_id"]) / f"summary_campaign{last_report_dict['campaign_id']}_check{last_report_dict['check_id']}.md")),
+                "campaigns": campaign_results_summary,
+            })
 
-    return last_report_dict
+        return last_report_dict
+    finally:
+        # Cleanup staged excel file post-audit
+        if excel_path and excel_path.exists():
+            try:
+                if "staging" in excel_path.parts:
+                    excel_path.unlink(missing_ok=True)
+            except Exception:
+                pass
