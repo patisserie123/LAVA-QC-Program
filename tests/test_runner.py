@@ -136,3 +136,34 @@ async def test_better_settled_duplicate_updates_ocr_and_cta(tmp_path: Path):
     assert creatives[0].cta_text == "Nhận Báo Giá"
     assert creatives[0].cta_intent == "RAQ"
     assert Path(creatives[0].screenshot_path).read_bytes() == b"final_frame"
+
+
+def test_decode_landing_url_preserves_dclid_macro():
+    from catalog import decode_landing_url, parse_landing_page
+
+    wrapped_url = (
+        "https://adclick.g.doubleclick.net/pcs/click?xai=abc&urlfix=1&adurl="
+        "https://www.ford.com.vn/request-a-quote/%3Fmodel%3DTransit%26fcid%3D701Ph00001OhjTNIAZ"
+        "%26bannerid%3D8803572_36968867_5021622_458053423_270755005_652523546"
+        "%26dclid%3D%25edclid!%26gad_source%3D7%26gad_campaignid%3D24305707337"
+    )
+    expected_url = (
+        "https://www.ford.com.vn/request-a-quote/?model=Transit&fcid=701Ph00001OhjTNIAZ"
+        "&bannerid=8803572_36968867_5021622_458053423_270755005_652523546"
+        "&dclid=%edclid!&gad_source=7&gad_campaignid=24305707337"
+    )
+
+    decoded_runner, was_wrapped_runner = runner._decode_landing_url(wrapped_url)
+    assert was_wrapped_runner is True
+    assert decoded_runner == expected_url
+    assert "\ufffd" not in decoded_runner
+
+    decoded_catalog, was_wrapped_catalog = decode_landing_url(wrapped_url)
+    assert was_wrapped_catalog is True
+    assert decoded_catalog == expected_url
+
+    parsed_info = parse_landing_page(wrapped_url)
+    assert parsed_info["url"] == expected_url
+    assert parsed_info["model"] == "Transit"
+    assert parsed_info["page_type"] == "RAQ"
+

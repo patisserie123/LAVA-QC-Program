@@ -25,7 +25,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import imagehash
 from PIL import Image
@@ -263,7 +263,7 @@ def _decode_landing_url(url: str) -> tuple[str, bool]:
         if "adclick.g.doubleclick.net" in parsed.netloc:
             qs = parse_qs(parsed.query)
             if "adurl" in qs and qs["adurl"]:
-                return unquote(qs["adurl"][0]), True
+                return qs["adurl"][0], True
     except Exception:
         pass
     return url, False

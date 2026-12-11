@@ -19,7 +19,7 @@ def evaluate_placement_checks(
     campaign_type: str,
 ) -> tuple[str, list[str]]:
     """
-    Evaluates Checks 1 through 6 on a placement.
+    Evaluates Checks 1 through 7 on a placement.
     Returns (verdict, failures).
     verdict is 'PASS' or 'FAIL'.
     """

@@ -59,7 +59,7 @@ def test_catalog_series_and_model():
     assert canonical == "Wildtrak"
 
     raw, canonical = resolve_series("f_vn_t1_everest_ds_300x250_RAQ_Platinum+")
-    assert canonical == "Platinum"
+    assert canonical == "Platinum+"
 
     raw, canonical = resolve_series("f_vn_t1_ranger_ds_300x600_RAQ_other variant")
     assert canonical == "Other Variant"

@@ -48,8 +48,9 @@ FORD_SERIES_ALIAS_MAP = {
     "XL": "XL",
     "STORMTRAK": "Stormtrak",
     # Everest
-    "PLATINUM+": "Platinum",
-    "PLATINUM +": "Platinum",
+    "PLATINUM+": "Platinum+",
+    "PLATINUM +": "Platinum+",
+    "PLATINUM PLUS": "Platinum+",
     "PLATINUM": "Platinum",
     "TITANIUM+": "Titanium+",
     "TITANIUM PLUS": "Titanium+",
@@ -63,10 +64,10 @@ FORD_SERIES_ALIAS_MAP = {
     "LIMITED": "Limited",
     "PREMIUM": "Premium",
     #Transit
-    "PREMIUM 18S": "Premium",
-    "PREMIUM 18S_": "Premium",
-    "PREMIUM 16S": "Premium",
-    "PREMIUM 16S_": "Premium",
+    "PREMIUM 18S": "Premium 18S",
+    "PREMIUM 18S_": "Premium 18S",
+    "PREMIUM 16S": "Premium 16S",
+    "PREMIUM 16S_": "Premium 16S",
     "New KV": "New KV",
     # Generic / Multi-trim
     "OTHER VARIANT": "Other Variant",
@@ -203,7 +204,7 @@ def decode_landing_url(url: str) -> tuple[str, bool]:
         if "adclick.g.doubleclick.net" in parsed.netloc:
             qs = parse_qs(parsed.query)
             if "adurl" in qs and qs["adurl"]:
-                return unquote(qs["adurl"][0]).strip(), True
+                return qs["adurl"][0].strip(), True
     except Exception:
         pass
     return url, False
@@ -234,7 +235,7 @@ def parse_landing_page(url: Optional[str]) -> dict[str, Optional[str]]:
     # e.g. adclick.g.doubleclick.net/pcs/click?...&adurl=https://www.ford.com.vn/...
     adurl_list = query.get("adurl", [])
     if adurl_list:
-        real_url = unquote(adurl_list[0]).strip()
+        real_url = adurl_list[0].strip()
         if real_url:
             parsed = urlparse(real_url)
             path = parsed.path.lower()
