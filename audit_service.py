@@ -197,9 +197,15 @@ async def test_single_tag(
                 "PARTIAL_SUCCESS" if err
                 else placement_metrics.get("outcome", "SUCCESS" if creatives else "NO_CREATIVE_DISCOVERED")
             )
-            verdict, check_failures = evaluate_placement_checks(placement, target_model, campaign_type)
+            verdict, check_failures, check_warnings = evaluate_placement_checks(placement, target_model, campaign_type)
             placement.verdict = verdict
             placement.failures = check_failures
+            placement.warnings = check_warnings
+
+    w_count = 1 if placement.verdict == "WARNING" else 0
+    fw_count = 1 if placement.verdict == "FAIL_WARNING" else 0
+    f_count = 1 if placement.verdict == "FAIL" else 0
+    p_count = 1 if placement.verdict == "PASS" else 0
 
     report_obj = CheckReport(
         check_id=1,
@@ -213,8 +219,11 @@ async def test_single_tag(
         check_scope="SINGLE_TAG",
         check_result=placement.verdict,
         total_placements=1,
-        passed_placements=1 if placement.verdict == "PASS" else 0,
-        failed_placements=0 if placement.verdict == "PASS" else 1,
+        passed_placements=p_count,
+        failed_placements=f_count,
+        warning_placements=w_count,
+        fail_warning_placements=fw_count,
+        check_folder_path="output/preview",
         placements=[placement],
     )
     summary_md = render_summary(report_obj)
@@ -413,14 +422,15 @@ async def run_full_audit(
                         "PARTIAL_SUCCESS" if err
                         else placement_metrics.get("outcome", "SUCCESS" if creatives else "NO_CREATIVE_DISCOVERED")
                     )
-                    # Evaluate 6-Point QC Checks
-                    verdict, failures = evaluate_placement_checks(
+                    # Evaluate 8 QC Checks
+                    verdict, failures, warnings = evaluate_placement_checks(
                         placement_obj,
                         target_model=target_model,
                         campaign_type=campaign_type,
                     )
                     placement_obj.verdict = verdict
                     placement_obj.failures = failures
+                    placement_obj.warnings = warnings
 
                 if on_event:
                     payload = asdict(placement_obj)
@@ -468,8 +478,20 @@ async def run_full_audit(
 
         total = len(final_placements)
         passed = sum(1 for p in final_placements if p.verdict == "PASS")
-        failed = total - passed
-        overall_verdict = "FAIL" if failed > 0 else "PASS"
+        warning_only = sum(1 for p in final_placements if p.verdict == "WARNING")
+        failed_only = sum(1 for p in final_placements if p.verdict == "FAIL")
+        fail_warning = sum(1 for p in final_placements if p.verdict == "FAIL_WARNING")
+
+        has_fail = (failed_only + fail_warning) > 0
+        has_warn = (warning_only + fail_warning) > 0
+        if has_fail and has_warn:
+            overall_verdict = "FAIL_WARNING"
+        elif has_fail:
+            overall_verdict = "FAIL"
+        elif has_warn:
+            overall_verdict = "WARNING"
+        else:
+            overall_verdict = "PASS"
         now_iso = datetime.now(timezone.utc).isoformat()
 
         report_obj = CheckReport(
@@ -485,7 +507,10 @@ async def run_full_audit(
             check_result=overall_verdict,
             total_placements=total,
             passed_placements=passed,
-            failed_placements=failed,
+            failed_placements=failed_only,
+            warning_placements=warning_only,
+            fail_warning_placements=fail_warning,
+            check_folder_path=str(check_dir.resolve()),
             placements=final_placements,
         )
 
@@ -505,7 +530,9 @@ async def run_full_audit(
             "summary": {
                 "total_placements": total,
                 "passed_placements": passed,
-                "failed_placements": failed,
+                "warning_placements": warning_only,
+                "failed_placements": failed_only,
+                "fail_warning_placements": fail_warning,
             },
             "placements": [asdict(p) for p in final_placements],
         }
@@ -536,6 +563,8 @@ async def run_full_audit(
             report_path=str(report_json_path),
             summary_path=str(summary_md_path),
             check_num=check_id,
+            warning_placements=warning_only,
+            fail_warning_placements=fail_warning,
         )
         database.insert_history(
             campaign_id=campaign_id,
@@ -551,7 +580,9 @@ async def run_full_audit(
             "verdict": overall_verdict,
             "total": total,
             "passed": passed,
-            "failed": failed,
+            "warning": warning_only,
+            "failed": failed_only,
+            "fail_warning": fail_warning,
             "report_path": str(report_json_path),
             "summary_path": str(summary_md_path),
         })
@@ -563,14 +594,25 @@ async def run_full_audit(
                 "verdict": overall_verdict,
                 "total": total,
                 "passed": passed,
-                "failed": failed,
+                "warning": warning_only,
+                "failed": failed_only,
+                "fail_warning": fail_warning,
                 "report_path": str(report_json_path),
                 "summary_path": str(summary_md_path),
             })
 
         last_report_dict = report_dict
 
-        overall_workbook_verdict = "PASS" if all(c["verdict"] == "PASS" for c in campaign_results_summary) else "FAIL"
+        has_wb_fail = any(c["verdict"] in ["FAIL", "FAIL_WARNING"] for c in campaign_results_summary)
+        has_wb_warn = any(c["verdict"] in ["WARNING", "FAIL_WARNING"] for c in campaign_results_summary)
+        if has_wb_fail and has_wb_warn:
+            overall_workbook_verdict = "FAIL_WARNING"
+        elif has_wb_fail:
+            overall_workbook_verdict = "FAIL"
+        elif has_wb_warn:
+            overall_workbook_verdict = "WARNING"
+        else:
+            overall_workbook_verdict = "PASS"
 
         if on_event:
             on_event("complete", {

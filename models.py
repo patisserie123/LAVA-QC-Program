@@ -27,7 +27,9 @@ class ParsedPlacement:
     pre_check_excel_dimension: Optional[str] = None
     pre_check_tag_dimension: Optional[str] = None
     pre_check_error: Optional[str] = None
+    pre_check_tag_placement_id: Optional[int] = None
     failures: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     sheet_name: Optional[str] = None
 
 
@@ -49,6 +51,7 @@ class Creative:
     ocr_status: str = "not_run"       # "success" | "no_text" | "failed" | "not_run"
     ocr_error: Optional[str] = None
     ocr_error_code: Optional[str] = None
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -60,12 +63,14 @@ class Placement:
     declared_dimension: str
     tag_path: str
     pre_check_passed: bool
-    verdict: str                        # 'PASS' | 'FAIL'
+    verdict: str                        # 'PASS' | 'WARNING' | 'FAIL' | 'FAIL_WARNING'
     failures: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     creatives: list[Creative] = field(default_factory=list)
     pre_check_excel_dimension: Optional[str] = None
     pre_check_tag_dimension: Optional[str] = None
     pre_check_error: Optional[str] = None
+    pre_check_tag_placement_id: Optional[int] = None
     outcome: str = "SUCCESS"            # 'SUCCESS' | 'PARTIAL_SUCCESS' | 'NO_CREATIVE_DISCOVERED' | 'CAPTURE_FAILURE' | 'TIMEOUT'
     sheet_name: Optional[str] = None
     folder_path: Optional[str] = None
@@ -83,8 +88,11 @@ class CheckReport:
     campaign_type: str                  # 'RAQ' | 'TD' | 'undefined'
     check_date: str                     # ISO 8601
     check_scope: str                    # 'FULL' | 'PARTIAL' | 'SINGLE_TAG'
-    check_result: str                   # 'PASS' | 'FAIL'
+    check_result: str                   # 'PASS' | 'WARNING' | 'FAIL' | 'FAIL_WARNING'
     total_placements: int
     passed_placements: int
     failed_placements: int
+    warning_placements: int = 0
+    fail_warning_placements: int = 0
+    check_folder_path: Optional[str] = None
     placements: list[Placement] = field(default_factory=list)

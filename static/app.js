@@ -161,8 +161,29 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentSummaryMd = '';
   let currentReportJson = null;
   let eventSource = null;
-  let auditStats = { total: 0, completed: 0, passed: 0, failed: 0 };
+  let auditStats = { total: 0, completed: 0, passed: 0, warning: 0, failed: 0, fail_warning: 0 };
   let ocrErrorPopupShownForRun = false;
+
+  function getVerdictBadgeClass(verdict) {
+    if (verdict === 'PASS') return 'pass';
+    if (verdict === 'WARNING') return 'warning';
+    if (verdict === 'FAIL_WARNING') return 'fail-warning';
+    return 'fail';
+  }
+
+  function getVerdictBadgeLabel(verdict) {
+    if (verdict === 'PASS') return '✅ PASS';
+    if (verdict === 'WARNING') return '⚠️ WARNING';
+    if (verdict === 'FAIL_WARNING') return '❌ FAIL ⚠️';
+    return '❌ FAIL';
+  }
+
+  function getVerdictIcon(verdict) {
+    if (verdict === 'PASS') return '✅';
+    if (verdict === 'WARNING') return '⚠️';
+    if (verdict === 'FAIL_WARNING') return '❌⚠️';
+    return '❌';
+  }
 
   // ─────────────────────────────────────────────────────────────
   // 1. FILE UPLOAD & DROPZONE
@@ -289,7 +310,7 @@ document.addEventListener('DOMContentLoaded', () => {
     progressBarFill.style.width = '0%';
     liveVerdictBadge.className = 'verdict-badge pending';
     liveVerdictBadge.textContent = 'RUNNING';
-    auditStats = { total: 0, completed: 0, passed: 0, failed: 0 };
+    auditStats = { total: 0, completed: 0, passed: 0, warning: 0, failed: 0, fail_warning: 0 };
     ocrErrorPopupShownForRun = false;
   }
 
@@ -627,7 +648,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <span class="live-campaign-arrow" id="live-campaign-arrow-${cid}">${expanded ? '▼' : '►'}</span>
           <strong>Campaign ${cid}</strong>
           <span class="muted-text">Model: ${modelLabel} | Type: ${typeLabel} | ${totalCount} Placement${totalCount === 1 ? '' : 's'}</span>
-          <span class="muted-text" id="live-campaign-counts-${cid}">(0 / ${totalCount} | ✅ 0 | ❌ 0)</span>
+          <span class="muted-text" id="live-campaign-counts-${cid}">(0 / ${totalCount} | ✅ 0 | ⚠️ 0 | ❌ 0 | ❌⚠️ 0)</span>
         </div>
         <div class="live-campaign-actions">
           <button type="button" class="btn btn-primary" id="btn-open-summary-${cid}" style="display:none;font-size:0.78rem;padding:4px 10px;">Open Report</button>
@@ -646,7 +667,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <th>Load</th>
                 <th>Safety</th>
                 <th>Creatives</th>
-                <th>Failure Details</th>
+                <th>Failure / Warning Details</th>
               </tr>
             </thead>
             <tbody id="live-table-body-${cid}"></tbody>
@@ -676,7 +697,9 @@ document.addEventListener('DOMContentLoaded', () => {
       total: totalCount,
       completed: 0,
       passed: 0,
+      warning: 0,
       failed: 0,
+      fail_warning: 0,
       tbody: card.querySelector(`#live-table-body-${cid}`),
       countsEl: card.querySelector(`#live-campaign-counts-${cid}`),
       badgeEl: card.querySelector(`#live-campaign-badge-${cid}`),
@@ -690,7 +713,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function updateCampaignCardStats(state) {
     if (!state) return;
     if (state.countsEl) {
-      state.countsEl.textContent = `(${state.completed} / ${state.total} | ✅ ${state.passed} | ❌ ${state.failed})`;
+      state.countsEl.textContent = `(${state.completed} / ${state.total} | ✅ ${state.passed} | ⚠️ ${state.warning} | ❌ ${state.failed} | ❌⚠️ ${state.fail_warning})`;
     }
   }
 
@@ -755,12 +778,16 @@ document.addEventListener('DOMContentLoaded', () => {
       const p = JSON.parse(e.data);
       auditStats.completed += 1;
       if (p.verdict === 'PASS') auditStats.passed += 1;
+      else if (p.verdict === 'WARNING') auditStats.warning += 1;
+      else if (p.verdict === 'FAIL_WARNING') auditStats.fail_warning += 1;
       else auditStats.failed += 1;
 
       const state = liveCampaignStates[p.campaign_id];
       if (state) {
         state.completed += 1;
         if (p.verdict === 'PASS') state.passed += 1;
+        else if (p.verdict === 'WARNING') state.warning += 1;
+        else if (p.verdict === 'FAIL_WARNING') state.fail_warning += 1;
         else state.failed += 1;
         updateCampaignCardStats(state);
         renderPlacementRow(p, state.tbody);
@@ -781,8 +808,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
       state.check_id = data.check_id || state.check_id;
       if (state.badgeEl) {
-        state.badgeEl.className = `verdict-badge ${data.verdict.toLowerCase()}`;
-        state.badgeEl.textContent = data.verdict === 'PASS' ? '✅ PASS' : '❌ FAIL';
+        state.badgeEl.className = `verdict-badge ${getVerdictBadgeClass(data.verdict)}`;
+        state.badgeEl.textContent = getVerdictBadgeLabel(data.verdict);
       }
       if (state.btnOpen) {
         state.btnOpen.style.display = 'inline-flex';
@@ -804,8 +831,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = JSON.parse(e.data);
       eventSource.close();
 
-      liveVerdictBadge.className = `verdict-badge ${data.verdict.toLowerCase()}`;
-      liveVerdictBadge.textContent = data.verdict === 'PASS' ? '✅ PASS' : '❌ FAIL';
+      liveVerdictBadge.className = `verdict-badge ${getVerdictBadgeClass(data.verdict)}`;
+      liveVerdictBadge.textContent = getVerdictBadgeLabel(data.verdict);
 
       btnStartAudit.disabled = false;
       btnStartAudit.textContent = 'Start Full Campaign Audit';
@@ -826,7 +853,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const roundedPct = Math.round(pct);
     progressBarFill.style.width = `${pct}%`;
     progressText.innerHTML = `<strong id="progress-pct" class="progress-pct-badge" style="margin-right:8px;">${roundedPct}%</strong> ${auditStats.completed} / ${auditStats.total} Completed`;
-    progressCounts.textContent = `✅ ${auditStats.passed} Passed | ❌ ${auditStats.failed} Failed`;
+    progressCounts.textContent = `✅ ${auditStats.passed} Passed | ⚠️ ${auditStats.warning} Warnings | ❌ ${auditStats.failed} Failed | ❌⚠️ ${auditStats.fail_warning} Warnings + Failed`;
   }
 
   function renderPlacementRow(p, targetTbody) {
@@ -873,11 +900,24 @@ document.addEventListener('DOMContentLoaded', () => {
       creativesHtml = `<div><strong>${count} banner${count > 1 ? 's' : ''}</strong></div><div style="font-size:0.75rem;margin-top:4px;">${details}</div>`;
     }
 
-    // Failure details
-    let failureHtml = '<span style="color:var(--success);">None (All checks passed)</span>';
-    if (!isPass && p.failures && p.failures.length > 0) {
-      const items = p.failures.map((f) => `<li>${f}</li>`).join('');
-      failureHtml = `<ul class="table-failure-list">${items}</ul>`;
+    // Failure & Warning details
+    const hasFailures = p.failures && p.failures.length > 0;
+    const hasWarnings = p.warnings && p.warnings.length > 0;
+    let failureHtml = '';
+    if (!hasFailures && !hasWarnings && isPass) {
+      failureHtml = '<span style="color:var(--success);">None (All checks passed)</span>';
+    } else {
+      if (hasFailures) {
+        const items = p.failures.map((f) => `<li>${f}</li>`).join('');
+        failureHtml += `<ul class="table-failure-list">${items}</ul>`;
+      }
+      if (hasWarnings) {
+        const wItems = p.warnings.map((w) => `<li>${w}</li>`).join('');
+        failureHtml += `<ul class="table-warning-list">${wItems}</ul>`;
+      }
+      if (!failureHtml) {
+        failureHtml = '<span class="muted-text">—</span>';
+      }
     }
 
     const folderPathHtml = p.folder_path
@@ -971,12 +1011,14 @@ document.addEventListener('DOMContentLoaded', () => {
       resetLiveResults();
       liveRunTitle.textContent = 'Single Tag Audit Result (In-Memory)';
       liveRunSubtitle.textContent = `Model: ${tagModelInput.value} | Type: ${tagTypeInput.value}`;
-      liveVerdictBadge.className = `verdict-badge ${p.verdict.toLowerCase()}`;
-      liveVerdictBadge.textContent = p.verdict === 'PASS' ? '✅ PASS' : '❌ FAIL';
+      liveVerdictBadge.className = `verdict-badge ${getVerdictBadgeClass(p.verdict)}`;
+      liveVerdictBadge.textContent = getVerdictBadgeLabel(p.verdict);
 
       auditStats.total = 1;
       auditStats.completed = 1;
       if (p.verdict === 'PASS') auditStats.passed = 1;
+      else if (p.verdict === 'WARNING') auditStats.warning = 1;
+      else if (p.verdict === 'FAIL_WARNING') auditStats.fail_warning = 1;
       else auditStats.failed = 1;
 
       const singleState = createLiveCampaignCard({
@@ -988,11 +1030,13 @@ document.addEventListener('DOMContentLoaded', () => {
       }, { expanded: true });
       singleState.completed = 1;
       singleState.passed = p.verdict === 'PASS' ? 1 : 0;
-      singleState.failed = p.verdict === 'PASS' ? 0 : 1;
+      singleState.warning = p.verdict === 'WARNING' ? 1 : 0;
+      singleState.failed = p.verdict === 'FAIL' ? 1 : 0;
+      singleState.fail_warning = p.verdict === 'FAIL_WARNING' ? 1 : 0;
       updateCampaignCardStats(singleState);
       if (singleState.badgeEl) {
-        singleState.badgeEl.className = `verdict-badge ${p.verdict.toLowerCase()}`;
-        singleState.badgeEl.textContent = p.verdict === 'PASS' ? '✅ PASS' : '❌ FAIL';
+        singleState.badgeEl.className = `verdict-badge ${getVerdictBadgeClass(p.verdict)}`;
+        singleState.badgeEl.textContent = getVerdictBadgeLabel(p.verdict);
       }
 
       renderPlacementRow(p, singleState.tbody);
@@ -1079,14 +1123,21 @@ document.addEventListener('DOMContentLoaded', () => {
       .map(
         (ch) => {
           const cNum = ch.check_num || ch.check_id;
-          return `<span style="margin-left:6px;font-size:0.75rem;padding:2px 6px;border-radius:4px;background:${
-            ch.check_result === 'PASS' ? 'var(--success-bg)' : 'var(--danger-bg)'
-          };color:${ch.check_result === 'PASS' ? 'var(--success)' : 'var(--danger)'};cursor:pointer;" onclick="event.stopPropagation();viewPastCheck(${camp.campaign_id}, ${cNum})">Check #${cNum}: ${ch.check_result}</span>`;
+          let bg = 'var(--danger-bg)';
+          let fg = 'var(--danger)';
+          if (ch.check_result === 'PASS') {
+            bg = 'var(--success-bg)';
+            fg = 'var(--success)';
+          } else if (ch.check_result === 'WARNING') {
+            bg = 'var(--warning-bg)';
+            fg = 'var(--warning)';
+          }
+          return `<span style="margin-left:6px;font-size:0.75rem;padding:2px 6px;border-radius:4px;background:${bg};color:${fg};cursor:pointer;" onclick="event.stopPropagation();viewPastCheck(${camp.campaign_id}, ${cNum})">Check #${cNum}: ${ch.check_result}</span>`;
         }
       )
       .join('');
 
-    const icon = camp.latest_result === 'PASS' ? '✅' : '❌';
+    const icon = getVerdictIcon(camp.latest_result);
     const latestCheckNum = camp.checks && camp.checks[0] ? (camp.checks[0].check_num || camp.checks[0].check_id) : '';
 
     div.innerHTML = `
@@ -1146,7 +1197,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const pIds = seriesMap[sName];
       const seriesPlacements = placements.filter((p) => pIds.includes(p.placement_id));
       const allPassed = seriesPlacements.every((p) => p.verdict === 'PASS');
-      const seriesIcon = allPassed ? '✅' : '❌';
+      const hasFail = seriesPlacements.some((p) => p.verdict === 'FAIL' || p.verdict === 'FAIL_WARNING');
+      const seriesIcon = allPassed ? '✅' : (hasFail ? '❌' : '⚠️');
 
       html += `
         <div class="series-group">
@@ -1157,7 +1209,7 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
 
       seriesPlacements.forEach((p) => {
-        const pIcon = p.verdict === 'PASS' ? '✅' : '❌';
+        const pIcon = getVerdictIcon(p.verdict);
         let creativesInfo = '';
         if (p.creatives && p.creatives.length > 0) {
           creativesInfo = `<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">`;

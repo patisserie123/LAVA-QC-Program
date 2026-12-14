@@ -36,6 +36,7 @@ _CHECK_LABELS: dict[int, str] = {
     5: "Campaign Type & CTA",
     6: "Vehicle Model",
     7: "Vehicle Series",
+    8: "Tracking Parameters",
 }
 
 
@@ -196,18 +197,36 @@ def _format_placement_tag(p: Placement) -> list[str]:
 #  Series breakdown helper
 # ──────────────────────────────────────────────
 
+def _badge(verdict: str) -> str:
+    if verdict == "PASS":
+        return "✅ PASS"
+    elif verdict == "WARNING":
+        return "⚠️ WARNING"
+    elif verdict == "FAIL":
+        return "❌ FAIL"
+    elif verdict == "FAIL_WARNING":
+        return "❌ FAIL ⚠️"
+    return verdict
+
+
 def _series_breakdown(placements: list[Placement]) -> dict[str, dict]:
     """
     Returns:
-        { "XLS": {"total": 6, "passed": 5, "failed": 1}, ... }
+        { "XLS": {"total": 6, "passed": 5, "warning": 0, "failed": 1, "fail_warning": 0}, ... }
     Ordered by series label.
     """
-    tally: dict[str, dict] = defaultdict(lambda: {"total": 0, "passed": 0, "failed": 0})
+    tally: dict[str, dict] = defaultdict(lambda: {"total": 0, "passed": 0, "warning": 0, "failed": 0, "fail_warning": 0})
     for p in placements:
         label = _series_label(p)
         tally[label]["total"] += 1
         if p.verdict == "PASS":
             tally[label]["passed"] += 1
+        elif p.verdict == "WARNING":
+            tally[label]["warning"] += 1
+        elif p.verdict == "FAIL":
+            tally[label]["failed"] += 1
+        elif p.verdict == "FAIL_WARNING":
+            tally[label]["fail_warning"] += 1
         else:
             tally[label]["failed"] += 1
     return dict(sorted(tally.items()))
@@ -225,6 +244,7 @@ def render_summary(report: CheckReport) -> str:
     lines: list[str] = []
 
     # ── Header ──────────────────────────────────────────────────────────
+    verdict_icon_badge = _badge(report.check_result)
     lines += [
         "# Quality Control Audit Report",
         "",
@@ -237,18 +257,20 @@ def render_summary(report: CheckReport) -> str:
         f"- Target Campaign Type: {report.campaign_type}",
         f"- Audit Date: {report.check_date}",
         f"- Audit Scope: {report.check_scope}",
-        f"- Overall Verdict: {report.check_result}",
+        f"- Check Folder: {report.check_folder_path or 'N/A'}",
+        f"- Overall Verdict: {verdict_icon_badge}",
         "",
     ]
 
     # ── Results Overview ─────────────────────────────────────────────────
-    verdict_icon = "✅" if report.check_result == "PASS" else "❌"
     lines += [
         "## Results Overview",
         f"- Total Placements: {report.total_placements}",
         f"- Passed Placements: {report.passed_placements}",
+        f"- Warning Placements: {report.warning_placements}",
         f"- Failed Placements: {report.failed_placements}",
-        f"- Overall Result: {verdict_icon} {report.check_result}",
+        f"- Fail + Warning Placements: {report.fail_warning_placements}",
+        f"- Overall Result: {verdict_icon_badge}",
         "",
     ]
 
@@ -256,111 +278,75 @@ def render_summary(report: CheckReport) -> str:
     breakdown = _series_breakdown(report.placements)
     lines.append("## Series Breakdown")
     for series_name, counts in breakdown.items():
-        icon = "✅" if counts["failed"] == 0 else "❌"
+        if counts["failed"] == 0 and counts["fail_warning"] == 0 and counts["warning"] == 0:
+            icon = "✅"
+        elif counts["failed"] == 0 and counts["fail_warning"] == 0:
+            icon = "⚠️"
+        else:
+            icon = "❌"
         lines.append(
             f"- {series_name}: "
             f"{counts['total']} placements checked. "
             f"{counts['passed']} passed. "
+            f"{counts['warning']} warnings. "
             f"{counts['failed']} failed. "
+            f"{counts['fail_warning']} fail+warning. "
             f"{icon}"
         )
     lines.append("")
 
-    # ── Passed Placements (detailed) ──────────────────────────────────────
-    passed = [p for p in report.placements if p.verdict == "PASS"]
-    if passed:
-        lines.append("## Passed Placements Detail")
+    # ── Placements Detail ────────────────────────────────────────────────
+    if report.placements:
+        lines.append("## Placements Detail")
         lines.append("")
-        for p in passed:
+        for p in report.placements:
             n_creatives = len(p.creatives)
             creative_word = "banner" if n_creatives == 1 else "banners"
             lines.append(
                 f"### Placement {p.placement_id} "
                 f"(Dimension: {p.declared_dimension} | Series: {_series_label(p)})"
             )
-            lines.append("- Overall Result: ✅ PASS")
-            lines += _format_placement_tag(p)
-            lines.append(f"- Discovered Creatives: {n_creatives} rotating {creative_word}.")
-            for c in p.creatives:
-                rot_str = _fmt_rotation(c)
-                lines.append(f"- Creative {c.creative_id}: ✅ Passed all checks. ({rot_str} rotation).")
-                for q_line in _format_landing_queries(c.landing_page_url):
-                    lines.append(f"  {q_line}")
-                for t_line in _format_extracted_text(c.extracted_texts):
-                    lines.append(f"  {t_line}")
-                if c.screenshot_path:
-                    lines.append(f"  - Evidence Image: {c.screenshot_path}")
-            lines.append("")
-
-    # ── Failed Placements (detailed) ─────────────────────────────────────
-    failed = [p for p in report.placements if p.verdict == "FAIL"]
-    if failed:
-        lines.append("## Failed Placements Detail")
-        lines.append("")
-
-        for p in failed:
-            lines.append(
-                f"### Placement {p.placement_id} "
-                f"(Dimension: {p.declared_dimension} | Series: {_series_label(p)})"
-            )
-            lines.append(f"- Overall Result: ❌ FAIL")
+            lines.append(f"- Overall Result: {_badge(p.verdict)}")
             lines += _format_placement_tag(p)
 
-            # ── Pre-check failure path ──────────────────────────────────
             if not p.pre_check_passed:
                 lines += _pre_check_block(p)
                 lines.append("")
                 continue
 
-            # ── Browser-check failure path ──────────────────────────────
-            # 1. Summary of discovered creatives
-            n_creatives = len(p.creatives)
+            if p.failures:
+                lines.append("- Failures (❌):")
+                for f_msg in p.failures:
+                    lines.append(f"  - {f_msg}")
+
+            if p.warnings:
+                lines.append("- Warnings (Human Verification / Tracking ⚠️):")
+                for w_msg in p.warnings:
+                    lines.append(f"  - {w_msg}")
+
             if n_creatives == 0:
-                lines.append(f"- Check 1 (Load): The banner did not load. No creatives were discovered.")
+                if not p.failures:
+                    lines.append("- Check 1 (Load): The banner did not load. No creatives were discovered.")
                 lines.append("")
                 continue
 
-            creative_word = "banner" if n_creatives == 1 else "banners"
             lines.append(f"- Discovered Creatives: {n_creatives} rotating {creative_word}.")
-
-            # 2. Per-creative detail
             for c in p.creatives:
                 rot_str = _fmt_rotation(c)
-
-                # ── Dimension failure (Check 3) ─────────────────────
-                dim_failures = _check_3_dimension_failure(c, p.declared_dimension)
-                for msg in dim_failures:
-                    lines.append(f"- Creative {c.creative_id}: {msg}")
-
-                # ── All other per-creative failures ──────────────────
-                content_failures = _creative_failures(c, report.target_model, report.campaign_type)
-                for msg in content_failures:
-                    lines.append(f"- Creative {c.creative_id}: {msg}")
-
-                # ── Placement-level failures that name this creative ──
-                # (Fallback: Check 6 mismatch or extra details stored at placement level)
-                for f_msg in p.failures:
-                    if f"Creative {c.creative_id}" in f_msg:
-                        parts = f_msg.split(":")
-                        core_msg = parts[-1].strip() if len(parts) >= 2 else f_msg
-                        if not any(core_msg in m or m in core_msg for m in dim_failures + content_failures):
-                            lines.append(f"- Creative {c.creative_id}: {core_msg}")
-
-                # ── Pass / Fail summary line for this creative ───────
-                if dim_failures or content_failures:
-                    lines.append(f"- Creative {c.creative_id}: ❌ Failed. ({rot_str} rotation).")
+                has_c_fail = any(f"Creative {c.creative_id}" in f for f in p.failures) or not c.adsafe_observed or (c.rendered_dimension and c.rendered_dimension != p.declared_dimension)
+                if has_c_fail:
+                    c_verdict = "❌ Failed"
+                elif c.warnings:
+                    c_verdict = "⚠️ Warning"
                 else:
-                    lines.append(f"- Creative {c.creative_id}: ✅ Passed all checks. ({rot_str} rotation).")
-
+                    c_verdict = "✅ Passed all checks"
+                lines.append(f"- Creative {c.creative_id}: {c_verdict}. ({rot_str} rotation).")
                 for q_line in _format_landing_queries(c.landing_page_url):
                     lines.append(f"  {q_line}")
                 for t_line in _format_extracted_text(c.extracted_texts):
                     lines.append(f"  {t_line}")
-
-                # ── Evidence paths (only when files exist) ───────────
                 if c.screenshot_path:
                     lines.append(f"  - Evidence Image: {c.screenshot_path}")
-
             lines.append("")
 
     # ── Footer ───────────────────────────────────────────────────────────
@@ -435,10 +421,12 @@ def load_report_from_json(json_path: str | Path) -> CheckReport:
             pre_check_passed=pd["pre_check_passed"],
             verdict=pd["verdict"],
             failures=pd.get("failures", []),
+            warnings=pd.get("warnings", []),
             creatives=creatives,
             pre_check_excel_dimension=pd.get("pre_check_excel_dimension"),
             pre_check_tag_dimension=pd.get("pre_check_tag_dimension"),
             pre_check_error=pd.get("pre_check_error"),
+            pre_check_tag_placement_id=pd.get("pre_check_tag_placement_id"),
             outcome=pd.get("outcome", "SUCCESS"),
             sheet_name=pd.get("sheet_name"),
             folder_path=pd.get("folder_path"),
@@ -446,6 +434,7 @@ def load_report_from_json(json_path: str | Path) -> CheckReport:
         )
         placements.append(p)
 
+    summary = data.get("summary", {})
     return CheckReport(
         check_id=data["check_id"],
         campaign_id=data["campaign_id"],
@@ -457,9 +446,12 @@ def load_report_from_json(json_path: str | Path) -> CheckReport:
         check_date=data["check_date"],
         check_scope=data["check_scope"],
         check_result=data["check_result"],
-        total_placements=data["summary"]["total_placements"],
-        passed_placements=data["summary"]["passed_placements"],
-        failed_placements=data["summary"]["failed_placements"],
+        total_placements=summary.get("total_placements", len(placements)),
+        passed_placements=summary.get("passed_placements", 0),
+        warning_placements=summary.get("warning_placements", 0),
+        failed_placements=summary.get("failed_placements", 0),
+        fail_warning_placements=summary.get("fail_warning_placements", 0),
+        check_folder_path=data.get("check_folder_path"),
         placements=placements,
     )
 

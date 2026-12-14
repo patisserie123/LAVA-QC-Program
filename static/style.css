@@ -379,6 +379,18 @@ body {
   border: 1px solid var(--danger);
 }
 
+.verdict-badge.warning {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #f59e0b;
+}
+
+.verdict-badge.fail-warning {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 2px solid #f59e0b;
+}
+
 .verdict-badge.pending {
   background: var(--warning-bg);
   color: var(--warning);
@@ -453,6 +465,16 @@ body {
 
 .table-failure-list li {
   color: var(--danger);
+  margin-bottom: 4px;
+}
+
+.table-warning-list {
+  list-style: none;
+  margin-top: 4px;
+}
+
+.table-warning-list li {
+  color: var(--warning);
   margin-bottom: 4px;
 }
 

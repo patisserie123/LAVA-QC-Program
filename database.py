@@ -70,7 +70,34 @@ def init_db(db_path: Path | str = DB_FILE) -> None:
             conn.execute("ALTER TABLE campaigns ADD COLUMN campaign_json_path TEXT;")
 
         check_cols = {row["name"] for row in conn.execute("PRAGMA table_info(checks);").fetchall()}
-        if "check_num" not in check_cols:
+        check_sql_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='checks';").fetchone()
+        sql_str = check_sql_row["sql"] if check_sql_row and check_sql_row["sql"] else ""
+
+        if "'PASS', 'FAIL'" in sql_str or "warning_placements" not in check_cols:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS checks_new (
+                check_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                campaign_id   INTEGER NOT NULL,
+                check_num     INTEGER,
+                check_date    TEXT    NOT NULL,
+                check_scope   TEXT    NOT NULL CHECK (check_scope IN ('FULL', 'PARTIAL', 'SINGLE_TAG')),
+                check_result  TEXT    NOT NULL CHECK (check_result IN ('PASS', 'WARNING', 'FAIL', 'FAIL_WARNING')),
+                warning_placements INTEGER DEFAULT 0,
+                fail_warning_placements INTEGER DEFAULT 0,
+                report_path   TEXT    NOT NULL,
+                summary_path  TEXT    NOT NULL,
+                FOREIGN KEY (campaign_id) REFERENCES campaigns(campaign_id) ON DELETE CASCADE
+            );
+            """)
+            if check_cols:
+                cols_to_copy = [c for c in check_cols if c in ['check_id', 'campaign_id', 'check_num', 'check_date', 'check_scope', 'check_result', 'report_path', 'summary_path']]
+                col_names = ", ".join(cols_to_copy)
+                conn.execute(f"INSERT INTO checks_new ({col_names}) SELECT {col_names} FROM checks;")
+                conn.execute("DROP TABLE checks;")
+            conn.execute("ALTER TABLE checks_new RENAME TO checks;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+        elif "check_num" not in check_cols:
             conn.execute("ALTER TABLE checks ADD COLUMN check_num INTEGER;")
             conn.execute("UPDATE checks SET check_num = check_id WHERE check_num IS NULL;")
     conn.close()
@@ -126,6 +153,8 @@ def insert_check(
     report_path: str,
     summary_path: str,
     check_num: Optional[int] = None,
+    warning_placements: int = 0,
+    fail_warning_placements: int = 0,
     db_path: Path | str = DB_FILE
 ) -> int:
     conn = get_connection(db_path)
@@ -137,9 +166,9 @@ def insert_check(
             ).fetchone()
             check_num = int(row["next_num"]) if row else 1
         cursor = conn.execute("""
-            INSERT INTO checks (campaign_id, check_num, check_date, check_scope, check_result, report_path, summary_path)
-            VALUES (?, ?, ?, ?, ?, ?, ?);
-        """, (campaign_id, check_num, check_date, check_scope, check_result, report_path, summary_path))
+            INSERT INTO checks (campaign_id, check_num, check_date, check_scope, check_result, warning_placements, fail_warning_placements, report_path, summary_path)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """, (campaign_id, check_num, check_date, check_scope, check_result, warning_placements, fail_warning_placements, report_path, summary_path))
         check_id = cursor.lastrowid
     conn.close()
     return check_id

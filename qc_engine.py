@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Optional
+from urllib.parse import urlparse
 from catalog import FORD_SERIES_ALIAS_MAP, MODEL_FAMILY_MAP, OFFICIAL_MODELS, has_cta_match
 from models import Creative, Placement
 
@@ -17,27 +18,28 @@ def evaluate_placement_checks(
     placement: Placement,
     target_model: str,
     campaign_type: str,
-) -> tuple[str, list[str]]:
+) -> tuple[str, list[str], list[str]]:
     """
-    Evaluates Checks 1 through 7 on a placement.
-    Returns (verdict, failures).
-    verdict is 'PASS' or 'FAIL'.
+    Evaluates Checks 1 through 8 on a placement.
+    Returns (verdict, failures, warnings).
+    verdict is 'PASS', 'WARNING', 'FAIL', or 'FAIL_WARNING'.
     """
     failures: list[str] = []
+    warnings: list[str] = []
 
     # If already failed pre-check, keep those failures and return FAIL
     if not placement.pre_check_passed:
-        return "FAIL", list(placement.failures)
+        return "FAIL", list(placement.failures), []
 
     # ── Check 1: Load Check (Gate Check) ─────────────────────────
     if not placement.creatives:
         failures.append("Check 1 (Load): The banner did not load. No creatives were discovered.")
-        return "FAIL", failures
+        return "FAIL", failures, []
 
     target_model_clean = target_model.strip().lower()
     canonical_series = placement.series_canonical.strip() if placement.series_canonical else None
 
-    # Evaluate per-creative checks (Checks 2, 3, 4, 5, 6)
+    # Evaluate per-creative checks (Checks 2, 3, 4, 5, 6, 7, 8)
     for c in placement.creatives:
         c_id = c.creative_id
 
@@ -55,25 +57,31 @@ def evaluate_placement_checks(
                     f"declared size is {placement.declared_dimension}."
                 )
 
-        # ── Check 4: Text Extraction & CTA Presence ──────────────────
+        # ── Check 4: Text Extraction & CTA Presence (Yellow Warning ⚠️) ──
         ocr_status = getattr(c, "ocr_status", "not_run")
         if ocr_status == "failed":
-            failures.append(
-                f"Check 4 (Text & CTA — OCR ERROR): Creative {c_id}: "
-                f"OCR infrastructure failed. This creative cannot be evaluated for CTA compliance."
+            msg = (
+                f"⚠️ Check 4 (Text & CTA): Creative {c_id}: Human verification of CTA required. "
+                f"(OCR engine failure: {c.ocr_error or 'unknown error'})"
             )
+            warnings.append(msg)
+            c.warnings.append(msg)
         elif not c.extracted_texts:
-            failures.append(
-                f"Check 4 (Text & CTA): Creative {c_id}: No text was extracted from the banner screenshot. "
-                f"Expected a visible '{campaign_type}' CTA."
+            msg = (
+                f"⚠️ Check 4 (Text & CTA): Creative {c_id}: Human verification of CTA required. "
+                f"(No text extracted from banner screenshot)"
             )
+            warnings.append(msg)
+            c.warnings.append(msg)
         else:
             full_ocr_text = " ".join(c.extracted_texts)
             if not has_cta_match(full_ocr_text, campaign_type):
-                failures.append(
-                    f"Check 4 (Text & CTA): Creative {c_id}: Banner text found but no '{campaign_type}' "
-                    f"CTA detected."
+                msg = (
+                    f"⚠️ Check 4 (Text & CTA): Creative {c_id}: Human verification of CTA required. "
+                    f"(No '{campaign_type}' CTA detected in extracted text)"
                 )
+                warnings.append(msg)
+                c.warnings.append(msg)
 
         # ── Check 5: Campaign Type & CTA Alignment ───────────────
         if c.cta_intent and c.cta_intent.upper() != campaign_type.upper():
@@ -150,5 +158,43 @@ def evaluate_placement_checks(
                             )
                             break
 
-    verdict = "FAIL" if failures else "PASS"
-    return verdict, failures
+        # ── Check 8: URL Tracking Parameters (dclid & fcid — Yellow Warning ⚠️) ──
+        if not c.landing_page_url:
+            msg = f"⚠️ Check 8 (Tracking): Creative {c_id}: dclid macro not found (no landing page URL)"
+            warnings.append(msg)
+            c.warnings.append(msg)
+            msg_fcid = f"⚠️ Check 8 (Tracking): Creative {c_id}: fcid is empty (no landing page URL)"
+            warnings.append(msg_fcid)
+            c.warnings.append(msg_fcid)
+        else:
+            parsed_lp = urlparse(c.landing_page_url)
+            raw_query = parsed_lp.query
+
+            # 8a. dclid check:
+            # Acceptable: '%edclid!', '%EDCLID!', '%25edclid!', or non-empty expanded value.
+            # Invalid: missing, empty, bare 'clid!', or replacement char '\ufffd'.
+            dclid_match = re.search(r"(?:^|&)dclid=([^&]*)", raw_query, re.IGNORECASE)
+            dclid_val = dclid_match.group(1).strip() if dclid_match else ""
+            if not dclid_val or "\ufffd" in dclid_val or dclid_val.lower() == "clid!":
+                msg = f"⚠️ Check 8 (Tracking): Creative {c_id}: dclid macro not found"
+                warnings.append(msg)
+                c.warnings.append(msg)
+
+            # 8b. fcid check: must have a non-empty value
+            fcid_match = re.search(r"(?:^|&)fcid=([^&]*)", raw_query, re.IGNORECASE)
+            fcid_val = fcid_match.group(1).strip() if fcid_match else ""
+            if not fcid_val:
+                msg = f"⚠️ Check 8 (Tracking): Creative {c_id}: fcid is empty"
+                warnings.append(msg)
+                c.warnings.append(msg)
+
+    if failures and warnings:
+        verdict = "FAIL_WARNING"
+    elif failures:
+        verdict = "FAIL"
+    elif warnings:
+        verdict = "WARNING"
+    else:
+        verdict = "PASS"
+
+    return verdict, failures, warnings

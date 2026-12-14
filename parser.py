@@ -33,6 +33,17 @@ def extract_dcm_placement_id(tag_html: str) -> Optional[int]:
             return int(match.group(1))
         except ValueError:
             pass
+    # BeautifulSoup fallback if regex missed it (e.g., unusual quotes or spacing)
+    try:
+        soup = BeautifulSoup(tag_html, "html.parser")
+        ins = soup.find("ins")
+        if ins and ins.has_attr("data-dcm-placement"):
+            val = str(ins["data-dcm-placement"]).strip()
+            pid_str = val.rpartition(".")[2].strip("'\" \t\r\n")
+            if pid_str.isdigit():
+                return int(pid_str)
+    except Exception:
+        pass
     return None
 
 
@@ -310,11 +321,29 @@ def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
             )
 
             # ── Fast Pre-Browser Validation ─────────────────────────────
+            # 0. Pre-Check 1: Tag Placement ID matches Excel Placement ID
+            tag_pid = extract_dcm_placement_id(tag_html)
+            parsed.pre_check_tag_placement_id = tag_pid
+
+            if tag_pid is None:
+                parsed.pre_check_passed = False
+                err_msg = "Pre-Check 1: Unable to extract Placement ID from JavaScript tag (missing or invalid data-dcm-placement attribute)."
+                parsed.pre_check_error = parsed.pre_check_error or err_msg
+                parsed.failures.append(err_msg)
+            elif tag_pid != placement_id:
+                parsed.pre_check_passed = False
+                err_msg = (
+                    f"Pre-Check 1 (Placement ID Mismatch): The declared Placement ID in the Excel file is {placement_id}. "
+                    f"The JavaScript tag declares {tag_pid}. These values do not match. The tag will not be executed."
+                )
+                parsed.pre_check_error = parsed.pre_check_error or err_msg
+                parsed.failures.append(err_msg)
+
             # 1. Check tag syntax (13 DCM attributes)
             syntax_ok, syntax_err = validate_dcm_tag_syntax(tag_html)
             if not syntax_ok:
                 parsed.pre_check_passed = False
-                parsed.pre_check_error = syntax_err
+                parsed.pre_check_error = parsed.pre_check_error or syntax_err
                 parsed.failures.append(f"Pre-Check Error: {syntax_err}")
 
             # 2. Check 2-Way Match: Excel declared dimension == <ins> style dimension
