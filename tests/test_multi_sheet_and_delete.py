@@ -140,3 +140,106 @@ def test_per_campaign_check_num_resolution(tmp_path):
     assert c202["report_path"].endswith("report_campaign202_check1.json")
     assert database.get_next_check_num(101, db_path=db_file) == 2
     assert database.get_next_check_num(202, db_path=db_file) == 2
+
+
+def test_multi_sheet_fallback_placement_ids(tmp_path):
+    """Fallback placement IDs must not collide across worksheets when Placement ID is missing."""
+    excel_file = tmp_path / "missing_pid_multi_sheet.xlsx"
+    wb = openpyxl.Workbook()
+
+    headers = ["Placement Name", "Campaign ID", "Campaign Name", "Dimension", "JavaScript Tag"]
+    tag = (
+        "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' "
+        "data-dcm-placement='N1234/B36796573' data-dcm-rendering-mode='script' data-dcm-https-only>"
+        "<script src='https://www.googletagservices.com/dcm/dcmads.js'></script></ins>"
+    )
+
+    ws1 = wb.active
+    ws1.title = "Sheet_One"
+    ws1.append(headers)
+    ws1.append(["f_vn_t1_ranger_oct26_ds_300x250_cpl_raq-XLS", 36796573, "Ranger Campaign", "300x250", tag])
+
+    ws2 = wb.create_sheet(title="Sheet_Two")
+    ws2.append(headers)
+    ws2.append(["f_vn_t1_everest_q1_ds_300x250_cpl_raq-Titanium", 36796573, "Ranger Campaign", "300x250", tag])
+
+    wb.save(excel_file)
+
+    placements = parse_excel_media_plan(excel_file)
+    assert len(placements) == 2
+    assert placements[0].placement_id != placements[1].placement_id
+
+
+@pytest.mark.asyncio
+async def test_multi_sheet_run_full_audit(tmp_path, monkeypatch):
+    """run_full_audit must process all worksheets/campaigns, not just the last one."""
+    import audit_service
+    from models import Creative
+
+    excel_file = tmp_path / "multi_audit.xlsx"
+    wb = openpyxl.Workbook()
+    headers = [
+        "Placement ID", "Placement Name", "Campaign ID", "Campaign Name",
+        "Dimension", "JavaScript Tag"
+    ]
+
+    ws1 = wb.active
+    ws1.title = "Ranger_Sheet"
+    ws1.append(headers)
+    tag1 = (
+        "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' "
+        "data-dcm-placement='N1234/B36796573/P1001' data-dcm-rendering-mode='script' data-dcm-https-only>"
+        "<script src='https://www.googletagservices.com/dcm/dcmads.js'></script></ins>"
+    )
+    ws1.append([1001, "f_vn_t1_ranger_oct26_ds_300x250_cpl_raq-XLS", 36796573, "Ranger Campaign", "300x250", tag1])
+
+    ws2 = wb.create_sheet(title="Everest_Sheet")
+    ws2.append(headers)
+    tag2 = (
+        "<ins class='dcmads' style='display:inline-block;width:970px;height:250px' "
+        "data-dcm-placement='N1234/B36968867/P2001' data-dcm-rendering-mode='script' data-dcm-https-only>"
+        "<script src='https://www.googletagservices.com/dcm/dcmads.js'></script></ins>"
+    )
+    ws2.append([2001, "f_vn_t1_everest_q1_ds_970x250_cpl_raq-Titanium", 36968867, "Everest Campaign", "970x250", tag2])
+    wb.save(excel_file)
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(audit_service, "OUTPUT_DIR", out_dir)
+
+    test_db = tmp_path / "test_multi_audit.db"
+    orig_get_conn = database.get_connection
+    monkeypatch.setattr(database, "get_connection", lambda db_path=None: orig_get_conn(test_db))
+
+    async def fake_audit_single_placement(**kwargs):
+        creative = Creative(
+            creative_id=f"c_{kwargs['placement_id']}",
+            screenshot_path="",
+            ocr_text="Ford Ranger Everest",
+            landing_url="https://www.ford.com.vn/test",
+            cta_intent="RAQ",
+            ad_safe_ok=True,
+        )
+        return [creative], None
+
+    monkeypatch.setattr(audit_service, "audit_single_placement", fake_audit_single_placement)
+
+    events = []
+    await audit_service.run_full_audit(
+        excel_path=excel_file,
+        concurrency=2,
+        on_event=lambda name, data: events.append((name, data)),
+    )
+
+    started_campaigns = {d["campaign_id"] for n, d in events if n == "campaign_start"}
+    completed_campaigns = {d["campaign_id"] for n, d in events if n == "campaign_complete"}
+    done_placements = {d["placement_id"] for n, d in events if n == "placement_done"}
+
+    assert started_campaigns == {36796573, 36968867}
+    assert completed_campaigns == {36796573, 36968867}
+    assert done_placements == {1001, 2001}
+
+    assert (out_dir / "36796573" / "checks" / "1" / "report_campaign36796573_check1.json").exists()
+    assert (out_dir / "36968867" / "checks" / "1" / "report_campaign36968867_check1.json").exists()
+    assert (out_dir / "36796573" / "checks" / "1" / "summary_campaign36796573_check1.md").exists()
+    assert (out_dir / "36968867" / "checks" / "1" / "summary_campaign36968867_check1.md").exists()

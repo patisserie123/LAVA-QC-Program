@@ -163,7 +163,7 @@ def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
     wb = openpyxl.load_workbook(file_path, data_only=True)
     all_placements: list[ParsedPlacement] = []
 
-    for sheet in wb.worksheets:
+    for sheet_idx, sheet in enumerate(wb.worksheets):
         rows = list(sheet.iter_rows(values_only=True))
         if not rows or len(rows) < 2:
             continue
@@ -260,11 +260,12 @@ def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
             if not normalize_dimension(raw_dim) and "<ins" not in raw_tag and "<script" not in raw_tag:
                 continue
 
-            raw_placement_id = get_val(col_placement_id if col_placement_id != -1 else 0, f"9000{row_num}")
+            fallback_pid = f"{sheet_idx + 1}000{row_num}"
+            raw_placement_id = get_val(col_placement_id if col_placement_id != -1 else 0, fallback_pid)
             try:
-                placement_id = int(re.sub(r"\D", "", raw_placement_id) or row_num)
+                placement_id = int(re.sub(r"\D", "", raw_placement_id) or fallback_pid)
             except Exception:
-                placement_id = row_num
+                placement_id = int(fallback_pid)
 
             placement_name = get_val(col_placement_name if col_placement_name != -1 else 1, f"Placement_{placement_id}")
             if not placement_name or placement_name.lower().startswith("placement_9000"):

@@ -341,254 +341,240 @@ async def run_full_audit(
             check_dir = checks_base / str(check_id)
             check_dir.mkdir(parents=True, exist_ok=True)
 
-        if on_event:
-            on_event("campaign_start", {
-                "campaign_id": campaign_id,
-                "campaign_name": campaign_name,
-                "target_model": target_model,
-                "campaign_type": campaign_type,
-                "check_id": check_id,
-                "total_placements": len(c_placements),
-            })
+            if on_event:
+                on_event("campaign_start", {
+                    "campaign_id": campaign_id,
+                    "campaign_name": campaign_name,
+                    "target_model": target_model,
+                    "campaign_type": campaign_type,
+                    "check_id": check_id,
+                    "total_placements": len(c_placements),
+                })
 
-        camp_json_path = camp_dir / f"campaign_{campaign_id}.json"
-        database.upsert_campaign(campaign_id, str(camp_dir), campaign_json_path=str(camp_json_path))
+            camp_json_path = camp_dir / f"campaign_{campaign_id}.json"
+            database.upsert_campaign(campaign_id, str(camp_dir), campaign_json_path=str(camp_json_path))
 
-        final_placements: list[Placement] = []
+            final_placements: list[Placement] = []
 
-        async def process_placement(p_data: ParsedPlacement) -> Placement:
-            async with semaphore:
-                p_dir = check_dir / str(p_data.placement_id)
-                tag_path = p_dir / "tag.html"
+            async def process_placement(p_data: ParsedPlacement) -> Placement:
+                async with semaphore:
+                    p_dir = check_dir / str(p_data.placement_id)
+                    tag_path = p_dir / "tag.html"
 
-                placement_obj = Placement(
-                    placement_id=p_data.placement_id,
-                    placement_name=p_data.placement_name,
-                    series_raw=p_data.series_raw,
-                    series_canonical=p_data.series_canonical,
-                    declared_dimension=p_data.declared_dimension,
-                    tag_path=str(tag_path),
-                    pre_check_passed=p_data.pre_check_passed,
-                    verdict="FAIL" if not p_data.pre_check_passed else "PASS",
-                    failures=list(p_data.failures),
-                    creatives=[],
-                    pre_check_excel_dimension=p_data.pre_check_excel_dimension,
-                    pre_check_tag_dimension=p_data.pre_check_tag_dimension,
-                    pre_check_error=p_data.pre_check_error,
-                    sheet_name=p_data.sheet_name,
-                    folder_path=f"output/{campaign_id}/checks/{check_id}/{p_data.placement_id}",
-                    tag_html=p_data.tag_html,
-                )
+                    placement_obj = Placement(
+                        placement_id=p_data.placement_id,
+                        placement_name=p_data.placement_name,
+                        series_raw=p_data.series_raw,
+                        series_canonical=p_data.series_canonical,
+                        declared_dimension=p_data.declared_dimension,
+                        tag_path=str(tag_path),
+                        pre_check_passed=p_data.pre_check_passed,
+                        verdict="FAIL" if not p_data.pre_check_passed else "PASS",
+                        failures=list(p_data.failures),
+                        creatives=[],
+                        pre_check_excel_dimension=p_data.pre_check_excel_dimension,
+                        pre_check_tag_dimension=p_data.pre_check_tag_dimension,
+                        pre_check_error=p_data.pre_check_error,
+                        sheet_name=p_data.sheet_name,
+                        folder_path=f"output/{campaign_id}/checks/{check_id}/{p_data.placement_id}",
+                        tag_html=p_data.tag_html,
+                    )
 
-                # Fast Pre-Browser Fail Rule: If pre-check failed, skip browser!
-                if not p_data.pre_check_passed:
+                    # Fast Pre-Browser Fail Rule: If pre-check failed, skip browser!
+                    if not p_data.pre_check_passed:
+                        if on_event:
+                            payload = asdict(placement_obj)
+                            payload["campaign_id"] = campaign_id
+                            on_event("placement_done", payload)
+                        return placement_obj
+
+                    # Execute Playwright Runner with placement-level timeout guard
+                    placement_metrics: dict = {}
+                    try:
+                        creatives, err = await asyncio.wait_for(
+                            audit_single_placement(
+                                placement_id=p_data.placement_id,
+                                placement_name=p_data.placement_name,
+                                declared_dimension=p_data.declared_dimension,
+                                tag_html=p_data.tag_html,
+                                placement_dir=p_dir,
+                                target_model=target_model,
+                                campaign_type=campaign_type,
+                                metrics_out=placement_metrics,
+                                ocr_backend=ocr_backend,
+                            ),
+                            timeout=PLACEMENT_TIMEOUT,
+                        )
+                    except asyncio.TimeoutError:
+                        creatives, err = [], f"Check 1 (Load): Placement exceeded maximum runtime limit of {int(PLACEMENT_TIMEOUT)}s."
+                        placement_metrics["outcome"] = "TIMEOUT"
+                    except Exception as exc:
+                        creatives, err = [], f"Execution error: {str(exc)}"
+                        placement_metrics["outcome"] = "NO_CREATIVE_DISCOVERED"
+
+                    if err and not creatives:
+                        placement_obj.verdict = "FAIL"
+                        placement_obj.outcome = placement_metrics.get("outcome", "NO_CREATIVE_DISCOVERED")
+                        placement_obj.failures.append(err)
+                    else:
+                        placement_obj.creatives = creatives
+                        placement_obj.outcome = (
+                            "PARTIAL_SUCCESS" if err
+                            else placement_metrics.get("outcome", "SUCCESS" if creatives else "NO_CREATIVE_DISCOVERED")
+                        )
+                        # Evaluate 8 QC Checks
+                        verdict, failures, warnings = evaluate_placement_checks(
+                            placement_obj,
+                            target_model=target_model,
+                            campaign_type=campaign_type,
+                        )
+                        placement_obj.verdict = verdict
+                        placement_obj.failures = failures
+                        placement_obj.warnings = warnings
+
                     if on_event:
                         payload = asdict(placement_obj)
                         payload["campaign_id"] = campaign_id
+                        for c_dict in payload.get("creatives", []):
+                            sp = c_dict.get("screenshot_path")
+                            if sp:
+                                try:
+                                    rel = Path(sp).relative_to(OUTPUT_DIR)
+                                    c_dict["screenshot_url"] = f"/output/{rel.as_posix()}"
+                                except ValueError:
+                                    pass
                         on_event("placement_done", payload)
+
                     return placement_obj
 
-                # Execute Playwright Runner with placement-level timeout guard
-                placement_metrics: dict = {}
-                try:
-                    creatives, err = await asyncio.wait_for(
-                        audit_single_placement(
-                            placement_id=p_data.placement_id,
-                            placement_name=p_data.placement_name,
-                            declared_dimension=p_data.declared_dimension,
-                            tag_html=p_data.tag_html,
-                            placement_dir=p_dir,
-                            target_model=target_model,
-                            campaign_type=campaign_type,
-                            metrics_out=placement_metrics,
-                            ocr_backend=ocr_backend,
-                        ),
-                        timeout=PLACEMENT_TIMEOUT,
+            # Execute placements for this campaign concurrently with exception isolation
+            tasks = [process_placement(p) for p in c_placements]
+            raw_results = await asyncio.gather(*tasks, return_exceptions=True)
+            final_placements = []
+            for idx, res in enumerate(raw_results):
+                if isinstance(res, Exception):
+                    p_fallback = c_placements[idx]
+                    fallback_obj = Placement(
+                        placement_id=p_fallback.placement_id,
+                        placement_name=p_fallback.placement_name,
+                        series_raw=p_fallback.series_raw,
+                        series_canonical=p_fallback.series_canonical,
+                        declared_dimension=p_fallback.declared_dimension,
+                        tag_path="",
+                        pre_check_passed=False,
+                        verdict="FAIL",
+                        failures=[f"Fatal execution exception: {str(res)}"],
+                        creatives=[],
+                        pre_check_excel_dimension=p_fallback.pre_check_excel_dimension,
+                        pre_check_tag_dimension=p_fallback.pre_check_tag_dimension,
+                        pre_check_error=str(res),
+                        sheet_name=p_fallback.sheet_name,
+                        folder_path=f"output/{campaign_id}/checks/{check_id}/{p_fallback.placement_id}",
+                        tag_html=p_fallback.tag_html,
                     )
-                except asyncio.TimeoutError:
-                    creatives, err = [], f"Check 1 (Load): Placement exceeded maximum runtime limit of {int(PLACEMENT_TIMEOUT)}s."
-                    placement_metrics["outcome"] = "TIMEOUT"
-                except Exception as exc:
-                    creatives, err = [], f"Execution error: {str(exc)}"
-                    placement_metrics["outcome"] = "NO_CREATIVE_DISCOVERED"
-
-                if err and not creatives:
-                    placement_obj.verdict = "FAIL"
-                    placement_obj.outcome = placement_metrics.get("outcome", "NO_CREATIVE_DISCOVERED")
-                    placement_obj.failures.append(err)
+                    final_placements.append(fallback_obj)
                 else:
-                    placement_obj.creatives = creatives
-                    placement_obj.outcome = (
-                        "PARTIAL_SUCCESS" if err
-                        else placement_metrics.get("outcome", "SUCCESS" if creatives else "NO_CREATIVE_DISCOVERED")
-                    )
-                    # Evaluate 8 QC Checks
-                    verdict, failures, warnings = evaluate_placement_checks(
-                        placement_obj,
-                        target_model=target_model,
-                        campaign_type=campaign_type,
-                    )
-                    placement_obj.verdict = verdict
-                    placement_obj.failures = failures
-                    placement_obj.warnings = warnings
+                    final_placements.append(res)
 
-                if on_event:
-                    payload = asdict(placement_obj)
-                    payload["campaign_id"] = campaign_id
-                    for c_dict in payload.get("creatives", []):
-                        sp = c_dict.get("screenshot_path")
-                        if sp:
-                            try:
-                                rel = Path(sp).relative_to(OUTPUT_DIR)
-                                c_dict["screenshot_url"] = f"/output/{rel.as_posix()}"
-                            except ValueError:
-                                pass
-                    on_event("placement_done", payload)
+            total = len(final_placements)
+            passed = sum(1 for p in final_placements if p.verdict == "PASS")
+            warning_only = sum(1 for p in final_placements if p.verdict == "WARNING")
+            failed_only = sum(1 for p in final_placements if p.verdict == "FAIL")
+            fail_warning = sum(1 for p in final_placements if p.verdict == "FAIL_WARNING")
 
-                return placement_obj
-
-        # Execute placements for this campaign concurrently with exception isolation
-        tasks = [process_placement(p) for p in c_placements]
-        raw_results = await asyncio.gather(*tasks, return_exceptions=True)
-        final_placements = []
-        for idx, res in enumerate(raw_results):
-            if isinstance(res, Exception):
-                p_fallback = c_placements[idx]
-                fallback_obj = Placement(
-                    placement_id=p_fallback.placement_id,
-                    placement_name=p_fallback.placement_name,
-                    series_raw=p_fallback.series_raw,
-                    series_canonical=p_fallback.series_canonical,
-                    declared_dimension=p_fallback.declared_dimension,
-                    tag_path="",
-                    pre_check_passed=False,
-                    verdict="FAIL",
-                    failures=[f"Fatal execution exception: {str(res)}"],
-                    creatives=[],
-                    pre_check_excel_dimension=p_fallback.pre_check_excel_dimension,
-                    pre_check_tag_dimension=p_fallback.pre_check_tag_dimension,
-                    pre_check_error=str(res),
-                    sheet_name=p_fallback.sheet_name,
-                    folder_path=f"output/{campaign_id}/checks/{check_id}/{p_fallback.placement_id}",
-                    tag_html=p_fallback.tag_html,
-                )
-                final_placements.append(fallback_obj)
+            has_fail = (failed_only + fail_warning) > 0
+            has_warn = (warning_only + fail_warning) > 0
+            if has_fail and has_warn:
+                overall_verdict = "FAIL_WARNING"
+            elif has_fail:
+                overall_verdict = "FAIL"
+            elif has_warn:
+                overall_verdict = "WARNING"
             else:
-                final_placements.append(res)
+                overall_verdict = "PASS"
+            now_iso = datetime.now(timezone.utc).isoformat()
 
-        total = len(final_placements)
-        passed = sum(1 for p in final_placements if p.verdict == "PASS")
-        warning_only = sum(1 for p in final_placements if p.verdict == "WARNING")
-        failed_only = sum(1 for p in final_placements if p.verdict == "FAIL")
-        fail_warning = sum(1 for p in final_placements if p.verdict == "FAIL_WARNING")
+            report_obj = CheckReport(
+                check_id=check_id,
+                campaign_id=campaign_id,
+                campaign_name=campaign_name,
+                advertiser_id=advertiser_id,
+                advertiser_name=advertiser_name,
+                target_model=target_model,
+                campaign_type=campaign_type,
+                check_date=now_iso,
+                check_scope="FULL",
+                check_result=overall_verdict,
+                total_placements=total,
+                passed_placements=passed,
+                failed_placements=failed_only,
+                warning_placements=warning_only,
+                fail_warning_placements=fail_warning,
+                check_folder_path=str(check_dir.resolve()),
+                placements=final_placements,
+            )
 
-        has_fail = (failed_only + fail_warning) > 0
-        has_warn = (warning_only + fail_warning) > 0
-        if has_fail and has_warn:
-            overall_verdict = "FAIL_WARNING"
-        elif has_fail:
-            overall_verdict = "FAIL"
-        elif has_warn:
-            overall_verdict = "WARNING"
-        else:
-            overall_verdict = "PASS"
-        now_iso = datetime.now(timezone.utc).isoformat()
+            # 1. Write report_campaign{campaign_id}_check{check_id}.json
+            report_json_path = check_dir / f"report_campaign{campaign_id}_check{check_id}.json"
+            report_dict = {
+                "check_id": check_id,
+                "campaign_id": campaign_id,
+                "campaign_name": campaign_name,
+                "advertiser_id": advertiser_id,
+                "advertiser_name": advertiser_name,
+                "target_model": target_model,
+                "campaign_type": campaign_type,
+                "check_date": now_iso,
+                "check_scope": "FULL",
+                "check_result": overall_verdict,
+                "summary": {
+                    "total_placements": total,
+                    "passed_placements": passed,
+                    "warning_placements": warning_only,
+                    "failed_placements": failed_only,
+                    "fail_warning_placements": fail_warning,
+                },
+                "placements": [asdict(p) for p in final_placements],
+            }
+            report_json_path.write_text(json.dumps(report_dict, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        report_obj = CheckReport(
-            check_id=check_id,
-            campaign_id=campaign_id,
-            campaign_name=campaign_name,
-            advertiser_id=advertiser_id,
-            advertiser_name=advertiser_name,
-            target_model=target_model,
-            campaign_type=campaign_type,
-            check_date=now_iso,
-            check_scope="FULL",
-            check_result=overall_verdict,
-            total_placements=total,
-            passed_placements=passed,
-            failed_placements=failed_only,
-            warning_placements=warning_only,
-            fail_warning_placements=fail_warning,
-            check_folder_path=str(check_dir.resolve()),
-            placements=final_placements,
-        )
+            # 2. Write summary_campaign{campaign_id}_check{check_id}.md (Deterministic ASD-STE100)
+            summary_md_path = check_dir / f"summary_campaign{campaign_id}_check{check_id}.md"
+            write_summary(report_obj, summary_md_path)
 
-        # 1. Write report_campaign{campaign_id}_check{check_id}.json
-        report_json_path = check_dir / f"report_campaign{campaign_id}_check{check_id}.json"
-        report_dict = {
-            "check_id": check_id,
-            "campaign_id": campaign_id,
-            "campaign_name": campaign_name,
-            "advertiser_id": advertiser_id,
-            "advertiser_name": advertiser_name,
-            "target_model": target_model,
-            "campaign_type": campaign_type,
-            "check_date": now_iso,
-            "check_scope": "FULL",
-            "check_result": overall_verdict,
-            "summary": {
-                "total_placements": total,
-                "passed_placements": passed,
-                "warning_placements": warning_only,
-                "failed_placements": failed_only,
-                "fail_warning_placements": fail_warning,
-            },
-            "placements": [asdict(p) for p in final_placements],
-        }
-        report_json_path.write_text(json.dumps(report_dict, indent=2, ensure_ascii=False), encoding="utf-8")
+            # 3. Update campaign_{campaign_id}.json
+            update_campaign_json(
+                campaign_id=campaign_id,
+                campaign_name=campaign_name,
+                target_model=target_model,
+                campaign_type=campaign_type,
+                advertiser_id=advertiser_id,
+                advertiser_name=advertiser_name,
+                check_id=check_id,
+                placements=final_placements,
+            )
 
-        # 2. Write summary_campaign{campaign_id}_check{check_id}.md (Deterministic ASD-STE100)
-        summary_md_path = check_dir / f"summary_campaign{campaign_id}_check{check_id}.md"
-        write_summary(report_obj, summary_md_path)
+            # 4. Update SQLite index
+            db_check_id = database.insert_check(
+                campaign_id=campaign_id,
+                check_date=now_iso,
+                check_scope="FULL",
+                check_result=overall_verdict,
+                report_path=str(report_json_path),
+                summary_path=str(summary_md_path),
+                check_num=check_id,
+                warning_placements=warning_only,
+                fail_warning_placements=fail_warning,
+            )
+            database.insert_history(
+                campaign_id=campaign_id,
+                event_type="IMPORT",
+                event_date=now_iso,
+                excel_filename=excel_path.name,
+                check_id=db_check_id,
+            )
 
-        # 3. Update campaign_{campaign_id}.json
-        update_campaign_json(
-            campaign_id=campaign_id,
-            campaign_name=campaign_name,
-            target_model=target_model,
-            campaign_type=campaign_type,
-            advertiser_id=advertiser_id,
-            advertiser_name=advertiser_name,
-            check_id=check_id,
-            placements=final_placements,
-        )
-
-        # 4. Update SQLite index
-        db_check_id = database.insert_check(
-            campaign_id=campaign_id,
-            check_date=now_iso,
-            check_scope="FULL",
-            check_result=overall_verdict,
-            report_path=str(report_json_path),
-            summary_path=str(summary_md_path),
-            check_num=check_id,
-            warning_placements=warning_only,
-            fail_warning_placements=fail_warning,
-        )
-        database.insert_history(
-            campaign_id=campaign_id,
-            event_type="IMPORT",
-            event_date=now_iso,
-            excel_filename=excel_path.name,
-            check_id=db_check_id,
-        )
-
-        campaign_results_summary.append({
-            "campaign_id": campaign_id,
-            "check_id": check_id,
-            "verdict": overall_verdict,
-            "total": total,
-            "passed": passed,
-            "warning": warning_only,
-            "failed": failed_only,
-            "fail_warning": fail_warning,
-            "report_path": str(report_json_path),
-            "summary_path": str(summary_md_path),
-        })
-
-        if on_event:
-            on_event("campaign_complete", {
+            campaign_results_summary.append({
                 "campaign_id": campaign_id,
                 "check_id": check_id,
                 "verdict": overall_verdict,
@@ -601,7 +587,21 @@ async def run_full_audit(
                 "summary_path": str(summary_md_path),
             })
 
-        last_report_dict = report_dict
+            if on_event:
+                on_event("campaign_complete", {
+                    "campaign_id": campaign_id,
+                    "check_id": check_id,
+                    "verdict": overall_verdict,
+                    "total": total,
+                    "passed": passed,
+                    "warning": warning_only,
+                    "failed": failed_only,
+                    "fail_warning": fail_warning,
+                    "report_path": str(report_json_path),
+                    "summary_path": str(summary_md_path),
+                })
+
+            last_report_dict = report_dict
 
         has_wb_fail = any(c["verdict"] in ["FAIL", "FAIL_WARNING"] for c in campaign_results_summary)
         has_wb_warn = any(c["verdict"] in ["WARNING", "FAIL_WARNING"] for c in campaign_results_summary)
