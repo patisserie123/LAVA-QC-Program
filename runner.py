@@ -654,7 +654,11 @@ async def audit_single_placement(
             metrics["outcome"] = "NO_CREATIVE_DISCOVERED"
         if metrics_out is not None:
             metrics_out.update(metrics)
-        await context.close()
+        if context is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(context.close()), timeout=2.5)
+            except Exception:
+                pass
 
     # Construct final Creative dataclasses
     creatives: list[Creative] = []

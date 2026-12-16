@@ -88,7 +88,7 @@ class CheckReport:
     campaign_type: str                  # 'RAQ' | 'TD' | 'undefined'
     check_date: str                     # ISO 8601
     check_scope: str                    # 'FULL' | 'PARTIAL' | 'SINGLE_TAG'
-    check_result: str                   # 'PASS' | 'WARNING' | 'FAIL' | 'FAIL_WARNING'
+    check_result: str                   # 'PASS' | 'WARNING' | 'FAIL' | 'FAIL_WARNING' | 'CANCELLED'
     total_placements: int
     passed_placements: int
     failed_placements: int
@@ -96,3 +96,4 @@ class CheckReport:
     fail_warning_placements: int = 0
     check_folder_path: Optional[str] = None
     placements: list[Placement] = field(default_factory=list)
+    cancellation_notice: Optional[str] = None

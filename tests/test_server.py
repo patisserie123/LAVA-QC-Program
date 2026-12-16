@@ -23,7 +23,14 @@ def test_campaigns_list_route():
     assert isinstance(response.json(), list)
 
 
-def test_single_tag_precheck_failure():
+def test_single_tag_precheck_failure(tmp_path, monkeypatch):
+    import database
+    import time
+
+    test_db = tmp_path / "test_qc.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
     # Tag missing DCM required attributes
     bad_tag = "<div>not a tag</div>"
     response = client.post(
@@ -35,14 +42,37 @@ def test_single_tag_precheck_failure():
             "campaign_type": "RAQ",
         },
     )
-    assert response.status_code == 200
-    data = response.json()
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert response.json()["status"] == "RUNNING"
+
+    # Wait briefly for in-memory pre-check to finish
+    data = None
+    for _ in range(50):
+        cur = client.get("/api/jobs/current").json()
+        if cur["job_id"] == job_id and cur["status"] in ("COMPLETED", "FAILED"):
+            data = cur
+            break
+        time.sleep(0.05)
+
+    assert data is not None
+    assert data["status"] == "COMPLETED"
     assert data["verdict"] == "FAIL"
-    assert data["pre_check_passed"] is False
-    assert any("Pre-Check Error" in f for f in data["failures"])
+    assert len(data["results"]) == 1
+    res = data["results"][0]
+    assert res["verdict"] == "FAIL"
+    assert res["pre_check_passed"] is False
+    assert any("Pre-Check Error" in f for f in res["failures"])
 
 
-def test_single_tag_dimension_mismatch():
+def test_single_tag_dimension_mismatch(tmp_path, monkeypatch):
+    import database
+    import time
+
+    test_db = tmp_path / "test_qc.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
     tag_with_diff_dim = (
         "<ins class='dcmads' style='display:inline-block;width:970px;height:250px' "
         "data-dcm-placement='N1234/B5678' data-dcm-rendering-mode='script' data-dcm-https-only>"
@@ -57,12 +87,23 @@ def test_single_tag_dimension_mismatch():
             "campaign_type": "RAQ",
         },
     )
-    assert response.status_code == 200
-    data = response.json()
-    assert data["verdict"] == "FAIL"
-    assert data["pre_check_passed"] is False
-    assert data["pre_check_excel_dimension"] == "300x250"
-    assert data["pre_check_tag_dimension"] == "970x250"
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+
+    data = None
+    for _ in range(50):
+        cur = client.get("/api/jobs/current").json()
+        if cur["job_id"] == job_id and cur["status"] in ("COMPLETED", "FAILED"):
+            data = cur
+            break
+        time.sleep(0.05)
+
+    assert data is not None
+    res = data["results"][0]
+    assert res["verdict"] == "FAIL"
+    assert res["pre_check_passed"] is False
+    assert res["pre_check_excel_dimension"] == "300x250"
+    assert res["pre_check_tag_dimension"] == "970x250"
 
 
 def test_index_excludes_ai_chat():
@@ -188,3 +229,181 @@ def test_get_gemini_key_and_device_prompt_lifecycle(tmp_path, monkeypatch):
     assert d5["configured"] is False
     assert d5["api_key"] == ""
     assert d5["needs_prompt"] is True
+
+
+def test_single_active_job_lock_and_lease_recovery(tmp_path, monkeypatch):
+    import asyncio
+    import database
+    import server
+
+    test_db = tmp_path / "lock_qc.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
+    staged_file = tmp_path / "plan.xlsx"
+    staged_file.write_bytes(b"dummy")
+
+    async def slow_audit(**kwargs):
+        cancel_ev = kwargs.get("cancel_event")
+        if cancel_ev:
+            await cancel_ev.wait()
+        return {"check_id": 1, "campaign_id": 1}
+
+    monkeypatch.setattr(server, "run_full_audit", slow_audit)
+
+    # Test 1.1: Start first Excel audit -> 202, second concurrent Excel audit -> 409
+    r1 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2, "ocr_backend": "auto"})
+    assert r1.status_code == 202
+    job1_id = r1.json()["job_id"]
+
+    r2 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2, "ocr_backend": "auto"})
+    assert r2.status_code == 409
+    assert r2.json()["active_job_id"] == job1_id
+
+    # Test 1.2: Start Single-Tag check while Excel audit runs -> 409
+    r3 = client.post("/api/test-tag", json={"tag_html": "<div>test</div>", "target_model": "Ranger", "campaign_type": "RAQ"})
+    assert r3.status_code == 409
+    assert r3.json()["active_job_id"] == job1_id
+
+    # Test 2.4: Idempotent duplicate cancel calls -> 200 OK
+    c1 = client.post(f"/api/jobs/{job1_id}/cancel")
+    assert c1.status_code == 200
+    assert c1.json()["status"] == "CANCEL_REQUESTED"
+    c2 = client.post(f"/api/jobs/{job1_id}/cancel")
+    assert c2.status_code == 200
+
+    # Test 1.3: Expired lease simulation -> next job acquires lock and marks stale job FAILED/SERVER_LOST
+    stale_id = "stale-job-id"
+    conn = database.get_connection(test_db)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO job_runs (
+                job_id, job_type, status, instance_id, fencing_token,
+                total_placements, completed_placements, passed_count, warning_count,
+                failed_count, fail_warning_count, verdict, cancel_requested,
+                metadata_json, created_at, started_at, updated_at, heartbeat_at, lease_expires_at
+            ) VALUES (?, 'EXCEL', 'RUNNING', 'dead-inst', 99, 5, 1, 1, 0, 0, 0, NULL, 0, '{}',
+                      '2020-01-01T00:00:00+00:00', '2020-01-01T00:00:00+00:00', '2020-01-01T00:00:00+00:00',
+                      '2020-01-01T00:00:00+00:00', '2020-01-01T00:00:15+00:00');
+            """,
+            (stale_id,),
+        )
+        # Also mark job1 terminal so only stale_id is active
+        conn.execute("UPDATE job_runs SET status = 'CANCELLED', verdict = 'CANCELLED' WHERE job_id = ?;", (job1_id,))
+    conn.close()
+
+    r4 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2, "ocr_backend": "auto"})
+    assert r4.status_code == 202
+    new_job_id = r4.json()["job_id"]
+    stale_row = database.get_job(stale_id, db_path=test_db)
+    assert stale_row["status"] == "FAILED"
+    assert stale_row["verdict"] == "SERVER_LOST"
+    client.post(f"/api/jobs/{new_job_id}/cancel")
+
+
+def test_jobs_current_and_sse_replay(tmp_path, monkeypatch):
+    import database
+
+    test_db = tmp_path / "replay_qc.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
+    job_id = "job-replay-123"
+    ok, token, _ = database.acquire_job_lock(
+        job_id=job_id,
+        job_type="EXCEL",
+        instance_id="inst-1",
+        total_placements=4,
+        db_path=test_db,
+    )
+    assert ok is True
+
+    database.record_job_placement_result(
+        job_id, token, 101, 36796573, {"placement_id": 101, "campaign_id": 36796573, "verdict": "PASS"}, db_path=test_db
+    )
+    database.record_job_placement_result(
+        job_id, token, 102, 36796573, {"placement_id": 102, "campaign_id": 36796573, "verdict": "WARNING"}, db_path=test_db
+    )
+    database.update_job_status(
+        job_id, token, "CANCELLED", verdict="CANCELLED", metadata={"unrun_summary": "Check was Cancelled."}, db_path=test_db
+    )
+
+    ev1 = database.append_job_event(job_id, "start", {"total_placements": 4}, db_path=test_db)
+    ev2 = database.append_job_event(job_id, "placement_done", {"placement_id": 101}, db_path=test_db)
+    ev3 = database.append_job_event(job_id, "cancelled", {"verdict": "CANCELLED"}, db_path=test_db)
+
+    # Test 4.1: GET /api/jobs/current returns latest state and derived progress_pct
+    cur = client.get("/api/jobs/current")
+    assert cur.status_code == 200
+    body = cur.json()
+    assert body["job_id"] == job_id
+    assert body["status"] == "CANCELLED"
+    assert body["progress_pct"] == 50
+    assert body["metrics"] == {"passed": 1, "warning": 1, "failed": 0, "fail_warning": 0}
+    assert len(body["results"]) == 2
+    assert body["unrun_summary"] == "Check was Cancelled."
+
+    # Test 4.2: SSE stream replays missing events starting after last_event_id
+    sse = client.get(f"/api/stream/{job_id}?last_event_id={ev1}")
+    assert sse.status_code == 200
+    assert f"id: {ev2}" in sse.text
+    assert f"id: {ev3}" in sse.text
+    assert f"id: {ev1}" not in sse.text
+    assert "event: eof" in sse.text
+
+
+def test_orphaned_job_from_previous_instance_marked_server_lost(tmp_path, monkeypatch):
+    import database
+
+    test_db = tmp_path / "test_qc.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
+    job_id = "orphan-job-1"
+    acquired, _, _ = database.acquire_job_lock(
+        job_id=job_id,
+        job_type="SINGLE_TAG",
+        instance_id="previous-dead-instance",
+        total_placements=1,
+        lease_seconds=60,
+        db_path=test_db,
+    )
+    assert acquired is True
+
+    res = client.get("/api/jobs/current")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["job_id"] == job_id
+    assert body["status"] == "FAILED"
+    assert body["verdict"] == "SERVER_LOST"
+    assert "interrupted" in (body.get("unrun_summary") or "").lower()
+
+
+def test_expired_lease_job_stream_closes_with_eof(tmp_path, monkeypatch):
+    import database
+    import server
+
+    test_db = tmp_path / "test_qc.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
+    job_id = "expired-lease-job-1"
+    acquired, _, _ = database.acquire_job_lock(
+        job_id=job_id,
+        job_type="SINGLE_TAG",
+        instance_id=server.INSTANCE_ID,
+        total_placements=1,
+        lease_seconds=-10,
+        db_path=test_db,
+    )
+    assert acquired is True
+
+    sse = client.get(f"/api/stream/{job_id}")
+    assert sse.status_code == 200
+    assert "event: eof" in sse.text
+
+    job = database.get_job(job_id, db_path=test_db)
+    assert job is not None
+    assert job["status"] == "FAILED"
+    assert job["verdict"] == "SERVER_LOST"

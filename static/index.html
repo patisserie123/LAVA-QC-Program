@@ -113,8 +113,10 @@
               <span id="tag-test-status" class="muted-text">Validating tag syntax...</span>
               <span id="tag-test-pct" class="progress-pct-badge">0%</span>
             </div>
-            <div class="progress-bar-container">
-              <div id="tag-test-progress-fill" class="progress-bar-fill"></div>
+            <div class="progress-bar-row">
+              <div class="progress-bar-container">
+                <div id="tag-test-progress-fill" class="progress-bar-fill"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -130,9 +132,13 @@
           <div id="live-verdict-badge" class="verdict-badge pending">RUNNING</div>
         </div>
 
-        <div class="progress-bar-container">
-          <div id="progress-bar-fill" class="progress-bar-fill"></div>
+        <div class="progress-bar-row">
+          <div class="progress-bar-container">
+            <div id="progress-bar-fill" class="progress-bar-fill"></div>
+          </div>
+          <button id="btn-cancel-audit" type="button" class="btn btn-danger-outline btn-sm" style="display: none;">Cancel</button>
         </div>
+        <div id="cancel-status-notice" class="cancel-status-notice" style="display: none;"></div>
         <div class="progress-stats">
           <span id="progress-text"><strong id="progress-pct" class="progress-pct-badge" style="margin-right:8px;">0%</strong> 0 / 0 Completed</span>
           <span id="progress-counts">✅ 0 Passed | ⚠️ 0 Warnings | ❌ 0 Failed | ❌⚠️ 0 Warnings + Failed</span>
@@ -242,6 +248,29 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=8"></script>
+  <!-- MODAL: ACTIVE AUDIT WARNING / REPLACEMENT CONFIRMATION -->
+  <div id="active-job-warning-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-card" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 id="active-job-warning-title">⚠️ Audit In Progress</h3>
+        <button class="modal-close" id="btn-close-job-warning-modal">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <p id="active-job-warning-text" style="margin:0;line-height:1.5;">
+          An audit is currently running. Starting a new check will cancel the current running audit and run the new check instead.
+        </p>
+        <p class="muted-text" style="margin:0;font-size:0.85rem;">
+          Any placements already completed in the current run will be saved in history, and uncompleted placements will be marked as cancelled.
+        </p>
+        <div id="active-job-warning-status" style="font-size:0.85rem;color:var(--brand);display:none;"></div>
+      </div>
+      <div class="modal-footer" style="gap:10px;">
+        <button type="button" id="btn-keep-current-audit" class="btn btn-outline">Keep Current Audit Running</button>
+        <button type="button" id="btn-confirm-cancel-and-run" class="btn btn-danger">Cancel Current Check & Run</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

@@ -25,7 +25,7 @@ from typing import Any, Optional
 import uuid
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -33,6 +33,11 @@ from pydantic import BaseModel
 
 import audit_service
 from audit_service import OUTPUT_DIR, run_full_audit, test_single_tag
+from config import (
+    JOB_HEARTBEAT_INTERVAL_SECONDS,
+    JOB_LEASE_SECONDS,
+    SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+)
 import database
 from parser import parse_excel_media_plan
 from runner import BrowserManager
@@ -43,21 +48,27 @@ load_dotenv(BASE_DIR / ".env", override=True)
 STATIC_DIR = BASE_DIR / "static"
 STATIC_DIR.mkdir(exist_ok=True)
 
-# In-memory SSE jobs store
-# job_id -> asyncio.Queue
-active_jobs: dict[str, asyncio.Queue] = {}
+INSTANCE_ID = str(uuid.uuid4())
+active_cancel_events: dict[str, asyncio.Event] = {}
+job_event_signals: dict[str, asyncio.Event] = {}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize SQLite database
+    # Initialize SQLite database and reconcile any orphaned jobs from a previous server instance
     database.init_db()
+    database.reconcile_stale_jobs(active_instance_id=INSTANCE_ID)
     # Warm up browser
     try:
         await BrowserManager.get_browser()
     except Exception as e:
         print(f"Warning: Browser pre-launch delayed: {e}")
     yield
+    # Mark any active jobs belonging to this shutting-down instance as SERVER_LOST
+    try:
+        database.reconcile_stale_jobs(active_instance_id=INSTANCE_ID, mark_own_active_lost=True)
+    except Exception:
+        pass
     # Shutdown browser
     await BrowserManager.close()
 
@@ -121,22 +132,177 @@ async def serve_index():
     return HTMLResponse("<h1>Advertising Banner QC Engine is Running.</h1><p>Visit /static/index.html</p>")
 
 
+def _emit_job_event(job_id: str, event_type: str, payload: dict[str, Any]) -> None:
+    database.append_job_event(job_id, event_type, payload)
+    sig = job_event_signals.get(job_id)
+    if sig is not None:
+        sig.set()
+
+
+async def _heartbeat_loop(job_id: str, fencing_token: int, stop_event: asyncio.Event) -> None:
+    while not stop_event.is_set():
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=JOB_HEARTBEAT_INTERVAL_SECONDS)
+            break
+        except asyncio.TimeoutError:
+            database.renew_job_heartbeat(job_id, fencing_token, lease_seconds=JOB_LEASE_SECONDS)
+
+
 @app.post("/api/test-tag")
 async def api_test_single_tag(req: TestTagRequest):
-    """Evaluates a single ad tag string in-memory without saving full audit files."""
+    """Starts an in-memory single tag check job and returns 202 Accepted (or 409 Conflict)."""
     if not req.tag_html or not req.tag_html.strip():
         raise HTTPException(status_code=400, detail="Tag HTML string is required.")
-    try:
-        result = await test_single_tag(
-            tag_html=req.tag_html,
-            declared_dim=req.declared_dimension,
-            target_model=req.target_model,
-            campaign_type=req.campaign_type,
-            ocr_backend=req.ocr_backend,
+
+    database.init_db()
+    job_id = str(uuid.uuid4())
+    campaigns_meta = [{
+        "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+        "campaign_name": "Single Tag Test",
+        "target_model": req.target_model,
+        "campaign_type": req.campaign_type,
+        "check_id": 1,
+        "total_placements": 1,
+    }]
+    acquired, fencing_token, active_job_id = database.acquire_job_lock(
+        job_id=job_id,
+        job_type="SINGLE_TAG",
+        instance_id=INSTANCE_ID,
+        total_placements=1,
+        metadata={
+            "target_model": req.target_model,
+            "campaign_type": req.campaign_type,
+            "campaigns": campaigns_meta,
+        },
+        lease_seconds=JOB_LEASE_SECONDS,
+    )
+    if not acquired:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": f"A check is currently in progress (Job ID: {(active_job_id or '')[:8]}...). Please wait or cancel it first.",
+                "active_job_id": active_job_id,
+            },
         )
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+
+    cancel_event = asyncio.Event()
+    active_cancel_events[job_id] = cancel_event
+    job_event_signals.setdefault(job_id, asyncio.Event())
+    stop_hb = asyncio.Event()
+
+    async def worker():
+        hb_task = asyncio.create_task(_heartbeat_loop(job_id, fencing_token, stop_hb))
+        try:
+            _emit_job_event(job_id, "start", {
+                "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+                "campaign_name": "Single Tag Test",
+                "target_model": req.target_model,
+                "campaign_type": req.campaign_type,
+                "check_id": 1,
+                "total_campaigns": 1,
+                "total_placements": 1,
+                "campaigns": campaigns_meta,
+            })
+            _emit_job_event(job_id, "campaign_start", campaigns_meta[0])
+
+            tag_task = asyncio.create_task(
+                test_single_tag(
+                    tag_html=req.tag_html,
+                    declared_dim=req.declared_dimension,
+                    target_model=req.target_model,
+                    campaign_type=req.campaign_type,
+                    ocr_backend=req.ocr_backend,
+                )
+            )
+
+            async def _cancel_watcher():
+                while not tag_task.done():
+                    if cancel_event.is_set() or database.is_cancel_requested(job_id):
+                        cancel_event.set()
+                        database.update_job_status(job_id, fencing_token, "CANCELLING")
+                        tag_task.cancel()
+                        return
+                    try:
+                        await asyncio.wait_for(cancel_event.wait(), timeout=0.25)
+                    except asyncio.TimeoutError:
+                        pass
+
+            watcher = asyncio.create_task(_cancel_watcher())
+            try:
+                result = await tag_task
+            except asyncio.CancelledError:
+                unrun_summary = f"Check was Cancelled. Remaining 1 placement tags in campaign {SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID} were not run."
+                database.update_job_status(
+                    job_id,
+                    fencing_token,
+                    "CANCELLED",
+                    verdict="CANCELLED",
+                    metadata={"unrun_summary": unrun_summary},
+                )
+                _emit_job_event(job_id, "cancelled", {
+                    "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+                    "check_id": 1,
+                    "verdict": "CANCELLED",
+                    "total": 1,
+                    "completed": 0,
+                    "unrun_summary": unrun_summary,
+                })
+                return
+            finally:
+                watcher.cancel()
+                try:
+                    await watcher
+                except BaseException:
+                    pass
+
+            result["campaign_id"] = SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID
+            database.record_job_placement_result(
+                job_id,
+                fencing_token,
+                int(result.get("placement_id", SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID)),
+                SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+                result,
+            )
+            verdict = result.get("verdict", "FAIL")
+            database.update_job_status(
+                job_id,
+                fencing_token,
+                "COMPLETED",
+                verdict=verdict,
+                metadata={
+                    "summary_markdown": result.get("summary_markdown", ""),
+                },
+            )
+            _emit_job_event(job_id, "placement_done", result)
+            _emit_job_event(job_id, "campaign_complete", {
+                "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+                "check_id": 1,
+                "verdict": verdict,
+                "total": 1,
+            })
+            _emit_job_event(job_id, "complete", {
+                "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+                "check_id": 1,
+                "verdict": verdict,
+                "total": 1,
+            })
+        except Exception as e:
+            database.update_job_status(job_id, fencing_token, "FAILED", verdict="FAILED")
+            _emit_job_event(job_id, "error", {"message": str(e)})
+        finally:
+            stop_hb.set()
+            hb_task.cancel()
+            try:
+                await hb_task
+            except BaseException:
+                pass
+            active_cancel_events.pop(job_id, None)
+            sig = job_event_signals.get(job_id)
+            if sig is not None:
+                sig.set()
+
+    asyncio.create_task(worker())
+    return JSONResponse(status_code=202, content={"job_id": job_id, "status": "RUNNING"})
 
 
 @app.post("/api/upload")
@@ -212,19 +378,39 @@ async def api_start_audit(
     concurrency: int = Form(8),
     ocr_backend: str = Form("auto"),
 ):
-    """Starts a full campaign audit job and returns a job_id for SSE streaming."""
+    """Starts a full campaign audit job and returns 202 Accepted (or 409 Conflict)."""
     file_path = Path(staged_path)
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Staged media plan file not found.")
 
+    database.init_db()
     job_id = str(uuid.uuid4())
-    queue: asyncio.Queue = asyncio.Queue()
-    active_jobs[job_id] = queue
+    acquired, fencing_token, active_job_id = database.acquire_job_lock(
+        job_id=job_id,
+        job_type="EXCEL",
+        instance_id=INSTANCE_ID,
+        total_placements=0,
+        lease_seconds=JOB_LEASE_SECONDS,
+    )
+    if not acquired:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": f"A check is currently in progress (Job ID: {(active_job_id or '')[:8]}...). Please wait or cancel it first.",
+                "active_job_id": active_job_id,
+            },
+        )
 
-    # Run audit in background task
+    cancel_event = asyncio.Event()
+    active_cancel_events[job_id] = cancel_event
+    job_event_signals.setdefault(job_id, asyncio.Event())
+    stop_hb = asyncio.Event()
+
     async def worker():
+        hb_task = asyncio.create_task(_heartbeat_loop(job_id, fencing_token, stop_hb))
+
         def on_event(event_name: str, data: dict):
-            queue.put_nowait({"event": event_name, "data": data})
+            _emit_job_event(job_id, event_name, data)
 
         try:
             await run_full_audit(
@@ -232,36 +418,159 @@ async def api_start_audit(
                 concurrency=concurrency,
                 on_event=on_event,
                 ocr_backend=ocr_backend,
+                cancel_event=cancel_event,
+                job_id=job_id,
+                fencing_token=fencing_token,
             )
         except Exception as e:
-            queue.put_nowait({"event": "error", "data": {"message": str(e)}})
+            database.update_job_status(job_id, fencing_token, "FAILED", verdict="FAILED")
+            _emit_job_event(job_id, "error", {"message": str(e)})
         finally:
-            queue.put_nowait({"event": "eof", "data": {}})
+            stop_hb.set()
+            hb_task.cancel()
+            try:
+                await hb_task
+            except BaseException:
+                pass
+            active_cancel_events.pop(job_id, None)
+            sig = job_event_signals.get(job_id)
+            if sig is not None:
+                sig.set()
 
     asyncio.create_task(worker())
-    return {"job_id": job_id}
+    return JSONResponse(status_code=202, content={"job_id": job_id, "status": "RUNNING"})
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def api_cancel_job(job_id: str):
+    """Idempotently requests cancellation of an active job."""
+    database.init_db()
+    job = database.request_job_cancel(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    ev = active_cancel_events.get(job_id)
+    if ev is not None:
+        ev.set()
+
+    return {
+        "job_id": job_id,
+        "status": job["status"],
+        "message": "Cancellation request submitted.",
+    }
+
+
+@app.get("/api/jobs/current")
+async def api_get_current_job():
+    """Returns the most recent job run state and its persisted placement results."""
+    database.init_db()
+    database.reconcile_stale_jobs(active_instance_id=INSTANCE_ID)
+    job = database.get_latest_job()
+    if job is None:
+        return {
+            "job_id": None,
+            "job_type": None,
+            "status": None,
+            "verdict": None,
+            "total_placements": 0,
+            "completed_placements": 0,
+            "progress_pct": 0,
+            "metrics": {
+                "passed": 0,
+                "warning": 0,
+                "failed": 0,
+                "fail_warning": 0,
+            },
+            "results": [],
+            "unrun_summary": None,
+        }
+
+    total = int(job["total_placements"] or 0)
+    completed = int(job["completed_placements"] or 0)
+    progress_pct = 0 if total == 0 else (completed * 100) // total
+
+    meta = {}
+    if job.get("metadata_json"):
+        try:
+            meta = json.loads(job["metadata_json"])
+        except Exception:
+            meta = {}
+
+    results = database.get_job_results(job["job_id"])
+    return {
+        "job_id": job["job_id"],
+        "job_type": job["job_type"],
+        "status": job["status"],
+        "verdict": job.get("verdict"),
+        "total_placements": total,
+        "completed_placements": completed,
+        "progress_pct": progress_pct,
+        "metrics": {
+            "passed": int(job["passed_count"] or 0),
+            "warning": int(job["warning_count"] or 0),
+            "failed": int(job["failed_count"] or 0),
+            "fail_warning": int(job["fail_warning_count"] or 0),
+        },
+        "results": results,
+        "unrun_summary": meta.get("unrun_summary"),
+        "campaigns": meta.get("campaigns"),
+        "target_model": meta.get("target_model"),
+        "campaign_type": meta.get("campaign_type"),
+        "summary_markdown": meta.get("summary_markdown"),
+    }
 
 
 @app.get("/api/stream/{job_id}")
-async def api_stream_audit(job_id: str):
-    """Streams live placement audit events over Server-Sent Events (SSE)."""
-    if job_id not in active_jobs:
+async def api_stream_audit(
+    job_id: str,
+    request: Request,
+    last_event_id: Optional[int] = Query(None),
+):
+    """Streams live placement audit events over Server-Sent Events (SSE) with DB replay."""
+    database.init_db()
+    database.reconcile_stale_jobs(active_instance_id=INSTANCE_ID)
+    job = database.get_job(job_id)
+    if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
 
-    queue = active_jobs[job_id]
+    cursor = 0
+    if last_event_id is not None:
+        cursor = last_event_id
+    else:
+        hdr = request.headers.get("Last-Event-ID")
+        if hdr and hdr.isdigit():
+            cursor = int(hdr)
+
+    sig = job_event_signals.setdefault(job_id, asyncio.Event())
 
     async def event_generator():
+        nonlocal cursor
         try:
             while True:
-                item = await queue.get()
-                event = item["event"]
-                data = item["data"]
-                if event == "eof":
-                    yield f"event: eof\ndata: {{}}\n\n"
+                events = database.get_job_events(job_id, after_event_id=cursor)
+                for ev in events:
+                    cursor = ev["event_id"]
+                    yield f"id: {cursor}\nevent: {ev['event_type']}\ndata: {ev['payload_json']}\n\n"
+
+                curr_job = database.get_job(job_id)
+                if curr_job and curr_job["status"] in database.TERMINAL_JOB_STATUSES:
+                    # Drain any final events written right before status became terminal
+                    final_events = database.get_job_events(job_id, after_event_id=cursor)
+                    for ev in final_events:
+                        cursor = ev["event_id"]
+                        yield f"id: {cursor}\nevent: {ev['event_type']}\ndata: {ev['payload_json']}\n\n"
+                    yield "event: eof\ndata: {}\n\n"
                     break
-                yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+                sig.clear()
+                try:
+                    await asyncio.wait_for(sig.wait(), timeout=0.35)
+                except asyncio.TimeoutError:
+                    pass
         finally:
-            active_jobs.pop(job_id, None)
+            curr_job = database.get_job(job_id)
+            if curr_job and curr_job["status"] in database.TERMINAL_JOB_STATUSES:
+                job_event_signals.pop(job_id, None)
 
     return StreamingResponse(
         event_generator(),

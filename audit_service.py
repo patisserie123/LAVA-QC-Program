@@ -266,13 +266,26 @@ async def run_full_audit(
     concurrency: int = 8,
     on_event: Optional[Callable[[str, dict], None]] = None,
     ocr_backend: str = "auto",
+    cancel_event: Optional[asyncio.Event] = None,
+    job_id: Optional[str] = None,
+    fencing_token: Optional[int] = None,
 ) -> dict[str, Any]:
     """
     Runs full campaign audit from an uploaded Excel file.
     Supports workbooks containing multiple worksheets for different campaigns.
     Streams events via on_event(event_name, data).
+    Supports cooperative and task-level cancellation with partial report generation.
     """
     database.init_db()
+
+    def _is_cancelled() -> bool:
+        if cancel_event is not None and cancel_event.is_set():
+            return True
+        if job_id is not None and database.is_cancel_requested(job_id):
+            if cancel_event is not None:
+                cancel_event.set()
+            return True
+        return False
 
     try:
         parsed_list = parse_excel_media_plan(excel_path)
@@ -308,6 +321,14 @@ async def run_full_audit(
 
         primary_campaign = campaigns_meta[0]
 
+        if job_id is not None and fencing_token is not None:
+            database.update_job_totals(
+                job_id,
+                fencing_token,
+                total_workbook_placements,
+                metadata={"campaigns": campaigns_meta},
+            )
+
         if on_event:
             on_event("start", {
                 "campaign_id": primary_campaign["campaign_id"],
@@ -321,10 +342,19 @@ async def run_full_audit(
             })
 
         semaphore = asyncio.Semaphore(concurrency)
-        last_report_dict = {}
-        campaign_results_summary = []
+        last_report_dict: dict[str, Any] = {}
+        campaign_results_summary: list[dict[str, Any]] = []
+        campaign_items = list(campaign_groups.items())
+        was_cancelled = False
+        unrun_parts: list[str] = []
 
-        for campaign_id, c_placements in campaign_groups.items():
+        for camp_idx, (campaign_id, c_placements) in enumerate(campaign_items):
+            if _is_cancelled():
+                was_cancelled = True
+                for rem_cid, rem_plist in campaign_items[camp_idx:]:
+                    unrun_parts.append(f"{len(rem_plist)} placement tags in campaign {rem_cid}")
+                break
+
             campaign_name = c_placements[0].campaign_name
             advertiser_id = c_placements[0].advertiser_id
             advertiser_name = c_placements[0].advertiser_name
@@ -356,8 +386,12 @@ async def run_full_audit(
 
             final_placements: list[Placement] = []
 
-            async def process_placement(p_data: ParsedPlacement) -> Placement:
+            async def process_placement(p_data: ParsedPlacement) -> Optional[Placement]:
+                if _is_cancelled():
+                    return None
                 async with semaphore:
+                    if _is_cancelled():
+                        return None
                     p_dir = check_dir / str(p_data.placement_id)
                     tag_path = p_dir / "tag.html"
 
@@ -382,9 +416,13 @@ async def run_full_audit(
 
                     # Fast Pre-Browser Fail Rule: If pre-check failed, skip browser!
                     if not p_data.pre_check_passed:
+                        payload = asdict(placement_obj)
+                        payload["campaign_id"] = campaign_id
+                        if job_id is not None and fencing_token is not None:
+                            database.record_job_placement_result(
+                                job_id, fencing_token, placement_obj.placement_id, campaign_id, payload
+                            )
                         if on_event:
-                            payload = asdict(placement_obj)
-                            payload["campaign_id"] = campaign_id
                             on_event("placement_done", payload)
                         return placement_obj
 
@@ -405,6 +443,8 @@ async def run_full_audit(
                             ),
                             timeout=PLACEMENT_TIMEOUT,
                         )
+                    except asyncio.CancelledError:
+                        raise
                     except asyncio.TimeoutError:
                         creatives, err = [], f"Check 1 (Load): Placement exceeded maximum runtime limit of {int(PLACEMENT_TIMEOUT)}s."
                         placement_metrics["outcome"] = "TIMEOUT"
@@ -432,26 +472,63 @@ async def run_full_audit(
                         placement_obj.failures = failures
                         placement_obj.warnings = warnings
 
+                    payload = asdict(placement_obj)
+                    payload["campaign_id"] = campaign_id
+                    for c_dict in payload.get("creatives", []):
+                        sp = c_dict.get("screenshot_path")
+                        if sp:
+                            try:
+                                rel = Path(sp).relative_to(OUTPUT_DIR)
+                                c_dict["screenshot_url"] = f"/output/{rel.as_posix()}"
+                            except ValueError:
+                                pass
+
+                    if job_id is not None and fencing_token is not None:
+                        database.record_job_placement_result(
+                            job_id, fencing_token, placement_obj.placement_id, campaign_id, payload
+                        )
+
                     if on_event:
-                        payload = asdict(placement_obj)
-                        payload["campaign_id"] = campaign_id
-                        for c_dict in payload.get("creatives", []):
-                            sp = c_dict.get("screenshot_path")
-                            if sp:
-                                try:
-                                    rel = Path(sp).relative_to(OUTPUT_DIR)
-                                    c_dict["screenshot_url"] = f"/output/{rel.as_posix()}"
-                                except ValueError:
-                                    pass
                         on_event("placement_done", payload)
 
                     return placement_obj
 
-            # Execute placements for this campaign concurrently with exception isolation
-            tasks = [process_placement(p) for p in c_placements]
-            raw_results = await asyncio.gather(*tasks, return_exceptions=True)
+            # Execute placements for this campaign concurrently with exception isolation & cancellation
+            tasks = [asyncio.create_task(process_placement(p)) for p in c_placements]
+
+            async def _cancel_watcher():
+                while True:
+                    if _is_cancelled():
+                        if job_id is not None and fencing_token is not None:
+                            database.update_job_status(job_id, fencing_token, "CANCELLING")
+                        for t in tasks:
+                            if not t.done():
+                                t.cancel()
+                        return
+                    if all(t.done() for t in tasks):
+                        return
+                    if cancel_event is not None:
+                        try:
+                            await asyncio.wait_for(cancel_event.wait(), timeout=0.25)
+                        except asyncio.TimeoutError:
+                            pass
+                    else:
+                        await asyncio.sleep(0.25)
+
+            watcher_task = asyncio.create_task(_cancel_watcher())
+            try:
+                raw_results = await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                watcher_task.cancel()
+                try:
+                    await watcher_task
+                except BaseException:
+                    pass
+
             final_placements = []
             for idx, res in enumerate(raw_results):
+                if res is None or isinstance(res, asyncio.CancelledError):
+                    continue
                 if isinstance(res, Exception):
                     p_fallback = c_placements[idx]
                     fallback_obj = Placement(
@@ -476,22 +553,40 @@ async def run_full_audit(
                 else:
                     final_placements.append(res)
 
+            if _is_cancelled():
+                was_cancelled = True
+                unrun_curr = len(c_placements) - len(final_placements)
+                if unrun_curr > 0:
+                    unrun_parts.append(f"{unrun_curr} placement tags in campaign {campaign_id}")
+                for rem_cid, rem_plist in campaign_items[camp_idx + 1:]:
+                    unrun_parts.append(f"{len(rem_plist)} placement tags in campaign {rem_cid}")
+
             total = len(final_placements)
             passed = sum(1 for p in final_placements if p.verdict == "PASS")
             warning_only = sum(1 for p in final_placements if p.verdict == "WARNING")
             failed_only = sum(1 for p in final_placements if p.verdict == "FAIL")
             fail_warning = sum(1 for p in final_placements if p.verdict == "FAIL_WARNING")
 
-            has_fail = (failed_only + fail_warning) > 0
-            has_warn = (warning_only + fail_warning) > 0
-            if has_fail and has_warn:
-                overall_verdict = "FAIL_WARNING"
-            elif has_fail:
-                overall_verdict = "FAIL"
-            elif has_warn:
-                overall_verdict = "WARNING"
+            cancellation_notice: Optional[str] = None
+            if was_cancelled:
+                overall_verdict = "CANCELLED"
+                check_scope = "PARTIAL" if total < len(c_placements) else "FULL"
+                if unrun_parts:
+                    cancellation_notice = f"Check was Cancelled. Remaining {', '.join(unrun_parts)} were not run."
+                else:
+                    cancellation_notice = "Check was Cancelled."
             else:
-                overall_verdict = "PASS"
+                check_scope = "FULL"
+                has_fail = (failed_only + fail_warning) > 0
+                has_warn = (warning_only + fail_warning) > 0
+                if has_fail and has_warn:
+                    overall_verdict = "FAIL_WARNING"
+                elif has_fail:
+                    overall_verdict = "FAIL"
+                elif has_warn:
+                    overall_verdict = "WARNING"
+                else:
+                    overall_verdict = "PASS"
             now_iso = datetime.now(timezone.utc).isoformat()
 
             report_obj = CheckReport(
@@ -503,7 +598,7 @@ async def run_full_audit(
                 target_model=target_model,
                 campaign_type=campaign_type,
                 check_date=now_iso,
-                check_scope="FULL",
+                check_scope=check_scope,
                 check_result=overall_verdict,
                 total_placements=total,
                 passed_placements=passed,
@@ -512,6 +607,7 @@ async def run_full_audit(
                 fail_warning_placements=fail_warning,
                 check_folder_path=str(check_dir.resolve()),
                 placements=final_placements,
+                cancellation_notice=cancellation_notice,
             )
 
             # 1. Write report_campaign{campaign_id}_check{check_id}.json
@@ -525,8 +621,9 @@ async def run_full_audit(
                 "target_model": target_model,
                 "campaign_type": campaign_type,
                 "check_date": now_iso,
-                "check_scope": "FULL",
+                "check_scope": check_scope,
                 "check_result": overall_verdict,
+                "cancellation_notice": cancellation_notice,
                 "summary": {
                     "total_placements": total,
                     "passed_placements": passed,
@@ -558,7 +655,7 @@ async def run_full_audit(
             db_check_id = database.insert_check(
                 campaign_id=campaign_id,
                 check_date=now_iso,
-                check_scope="FULL",
+                check_scope=check_scope,
                 check_result=overall_verdict,
                 report_path=str(report_json_path),
                 summary_path=str(summary_md_path),
@@ -602,6 +699,39 @@ async def run_full_audit(
                 })
 
             last_report_dict = report_dict
+            if was_cancelled:
+                break
+
+        if was_cancelled:
+            unrun_summary = (
+                f"Check was Cancelled. Remaining {', '.join(unrun_parts)} were not run."
+                if unrun_parts
+                else "Check was Cancelled."
+            )
+            if job_id is not None and fencing_token is not None:
+                database.update_job_status(
+                    job_id,
+                    fencing_token,
+                    "CANCELLED",
+                    verdict="CANCELLED",
+                    metadata={
+                        "unrun_summary": unrun_summary,
+                        "campaigns": campaign_results_summary,
+                    },
+                )
+            if on_event:
+                on_event("cancelled", {
+                    "check_id": last_report_dict.get("check_id", 1),
+                    "campaign_id": last_report_dict.get("campaign_id", primary_campaign["campaign_id"]),
+                    "verdict": "CANCELLED",
+                    "total": total_workbook_placements,
+                    "completed": sum(c["total"] for c in campaign_results_summary),
+                    "unrun_summary": unrun_summary,
+                    "campaigns": campaign_results_summary,
+                })
+            if last_report_dict:
+                last_report_dict["unrun_summary"] = unrun_summary
+            return last_report_dict
 
         has_wb_fail = any(c["verdict"] in ["FAIL", "FAIL_WARNING"] for c in campaign_results_summary)
         has_wb_warn = any(c["verdict"] in ["WARNING", "FAIL_WARNING"] for c in campaign_results_summary)
@@ -613,6 +743,15 @@ async def run_full_audit(
             overall_workbook_verdict = "WARNING"
         else:
             overall_workbook_verdict = "PASS"
+
+        if job_id is not None and fencing_token is not None:
+            database.update_job_status(
+                job_id,
+                fencing_token,
+                "COMPLETED",
+                verdict=overall_workbook_verdict,
+                metadata={"campaigns": campaign_results_summary},
+            )
 
         if on_event:
             on_event("complete", {

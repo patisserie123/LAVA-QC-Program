@@ -167,3 +167,46 @@ def test_decode_landing_url_preserves_dclid_macro():
     assert parsed_info["model"] == "Transit"
     assert parsed_info["page_type"] == "RAQ"
 
+
+@pytest.mark.asyncio
+async def test_audit_single_placement_closes_context_on_cancellation(tmp_path: Path):
+    import asyncio
+    import time
+
+    mock_page = MagicMock()
+    mock_page.on = MagicMock()
+
+    async def slow_goto(*args, **kwargs):
+        await asyncio.sleep(10.0)
+
+    mock_page.goto = slow_goto
+
+    mock_context = MagicMock()
+    mock_context.new_page = AsyncMock(return_value=mock_page)
+    mock_context.close = AsyncMock()
+
+    mock_browser = MagicMock()
+    mock_browser.new_context = AsyncMock(return_value=mock_context)
+
+    with patch.object(runner.BrowserManager, "get_browser", AsyncMock(return_value=mock_browser)):
+        task = asyncio.create_task(
+            runner.audit_single_placement(
+                placement_id=999001,
+                placement_name="Cancel Cleanup Test",
+                declared_dimension="300x250",
+                tag_html="<div>ad</div>",
+                placement_dir=tmp_path / "999001",
+                target_model="ranger",
+                campaign_type="RAQ",
+            )
+        )
+        await asyncio.sleep(0.05)
+        start = time.time()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        elapsed = time.time() - start
+
+    assert elapsed < 3.0
+    mock_context.close.assert_awaited_once()
+

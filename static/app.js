@@ -58,6 +58,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const tagTestPct = document.getElementById('tag-test-pct');
   const tagTestProgressFill = document.getElementById('tag-test-progress-fill');
 
+  // Job Warning / Conflict Modal Elements
+  const activeJobWarningModal = document.getElementById('active-job-warning-modal');
+  const btnCloseJobWarningModal = document.getElementById('btn-close-job-warning-modal');
+  const btnKeepCurrentAudit = document.getElementById('btn-keep-current-audit');
+  const btnConfirmCancelAndRun = document.getElementById('btn-confirm-cancel-and-run');
+  const activeJobWarningText = document.getElementById('active-job-warning-text');
+  const activeJobWarningStatus = document.getElementById('active-job-warning-status');
+  let pendingAction = null;
+
   // Live Results Elements
   const liveSection = document.getElementById('live-results-section');
   const liveRunTitle = document.getElementById('live-run-title');
@@ -66,6 +75,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const progressBarFill = document.getElementById('progress-bar-fill');
   const progressText = document.getElementById('progress-text');
   const progressCounts = document.getElementById('progress-counts');
+  const btnCancelAudit = document.getElementById('btn-cancel-audit');
+  const cancelStatusNotice = document.getElementById('cancel-status-notice');
   let liveCampaignsContainer = document.getElementById('live-campaigns-container');
 
   function ensureLiveCampaignsContainer() {
@@ -161,6 +172,9 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentSummaryMd = '';
   let currentReportJson = null;
   let eventSource = null;
+  let activeJobId = null;
+  let activeJobType = null;
+  let singleTagProgressTimer = null;
   let auditStats = { total: 0, completed: 0, passed: 0, warning: 0, failed: 0, fail_warning: 0 };
   let ocrErrorPopupShownForRun = false;
 
@@ -168,6 +182,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (verdict === 'PASS') return 'pass';
     if (verdict === 'WARNING') return 'warning';
     if (verdict === 'FAIL_WARNING') return 'fail-warning';
+    if (verdict === 'CANCELLED') return 'cancelled';
     return 'fail';
   }
 
@@ -175,6 +190,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (verdict === 'PASS') return '✅ PASS';
     if (verdict === 'WARNING') return '⚠️ WARNING';
     if (verdict === 'FAIL_WARNING') return '❌ FAIL ⚠️';
+    if (verdict === 'CANCELLED') return '🚫 CANCELLED';
+    if (verdict === 'SERVER_LOST') return '❌ FAIL (SERVER LOST)';
     return '❌ FAIL';
   }
 
@@ -182,7 +199,188 @@ document.addEventListener('DOMContentLoaded', () => {
     if (verdict === 'PASS') return '✅';
     if (verdict === 'WARNING') return '⚠️';
     if (verdict === 'FAIL_WARNING') return '❌⚠️';
+    if (verdict === 'CANCELLED') return '🚫';
     return '❌';
+  }
+
+  function setJobControlsRunning(isRunning, jobType = null, status = 'RUNNING') {
+    if (btnStartAudit) {
+      btnStartAudit.disabled = false;
+      btnStartAudit.textContent = 'Start Full Campaign Audit';
+    }
+    if (btnTestTag) {
+      btnTestTag.disabled = false;
+      btnTestTag.textContent = 'Test Tag (In-Memory)';
+    }
+    const isCancelling = status === 'CANCEL_REQUESTED' || status === 'CANCELLING';
+    if (btnCancelAudit) {
+      btnCancelAudit.style.display = isRunning ? 'inline-flex' : 'none';
+      btnCancelAudit.disabled = isCancelling;
+      btnCancelAudit.textContent = isCancelling ? 'Cancelling...' : 'Cancel';
+    }
+  }
+
+  function showJobWarningModal(targetType, onConfirmCallback) {
+    if (!activeJobWarningModal) return;
+    pendingAction = onConfirmCallback;
+
+    if (activeJobWarningStatus) {
+      activeJobWarningStatus.style.display = 'none';
+      activeJobWarningStatus.textContent = '';
+    }
+    if (btnConfirmCancelAndRun) {
+      btnConfirmCancelAndRun.disabled = false;
+      btnConfirmCancelAndRun.textContent = targetType === 'SINGLE_TAG'
+        ? 'Cancel Current Check & Run Tag Test'
+        : 'Cancel Current Check & Run Audit';
+    }
+    if (btnKeepCurrentAudit) {
+      btnKeepCurrentAudit.disabled = false;
+    }
+    if (activeJobWarningText) {
+      if (targetType === 'SINGLE_TAG') {
+        activeJobWarningText.textContent =
+          'An audit is currently running. Starting this single-tag test will cancel the active check and run the tag test instead.';
+      } else {
+        activeJobWarningText.textContent =
+          'An audit is currently running. Starting this new audit will cancel the active check and run the new audit instead.';
+      }
+    }
+    activeJobWarningModal.style.display = 'flex';
+  }
+
+  function closeJobWarningModal() {
+    if (activeJobWarningModal) {
+      activeJobWarningModal.style.display = 'none';
+    }
+    pendingAction = null;
+    if (activeJobWarningStatus) {
+      activeJobWarningStatus.style.display = 'none';
+      activeJobWarningStatus.textContent = '';
+    }
+    if (btnConfirmCancelAndRun) {
+      btnConfirmCancelAndRun.disabled = false;
+    }
+    if (btnKeepCurrentAudit) {
+      btnKeepCurrentAudit.disabled = false;
+    }
+  }
+
+  if (btnCloseJobWarningModal) btnCloseJobWarningModal.addEventListener('click', closeJobWarningModal);
+  if (btnKeepCurrentAudit) btnKeepCurrentAudit.addEventListener('click', closeJobWarningModal);
+  if (activeJobWarningModal) {
+    activeJobWarningModal.addEventListener('click', (e) => {
+      if (e.target === activeJobWarningModal) closeJobWarningModal();
+    });
+  }
+
+  async function cancelActiveJobAndExecute(newActionCallback) {
+    if (!activeJobId) {
+      closeJobWarningModal();
+      await newActionCallback();
+      return;
+    }
+
+    if (activeJobWarningStatus) {
+      activeJobWarningStatus.textContent = 'Cancelling active check...';
+      activeJobWarningStatus.style.display = 'block';
+    }
+    if (btnConfirmCancelAndRun) {
+      btnConfirmCancelAndRun.disabled = true;
+      btnConfirmCancelAndRun.textContent = 'Cancelling...';
+    }
+    if (btnKeepCurrentAudit) {
+      btnKeepCurrentAudit.disabled = true;
+    }
+
+    try {
+      await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, { method: 'POST' });
+
+      // Poll until job releases lock
+      const maxAttempts = 25;
+      for (let i = 0; i < maxAttempts; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        const res = await fetch('/api/jobs/current');
+        if (res.ok) {
+          const current = await res.json();
+          if (!current || !current.job_id || !['RUNNING', 'CANCEL_REQUESTED', 'CANCELLING'].includes(current.status)) {
+            break;
+          }
+        }
+      }
+
+      closeJobWarningModal();
+      activeJobId = null;
+      await newActionCallback();
+    } catch (err) {
+      console.error('Failed to cancel active check:', err);
+      if (activeJobWarningStatus) {
+        activeJobWarningStatus.textContent = `Error cancelling: ${err.message}`;
+        activeJobWarningStatus.style.display = 'block';
+      }
+      if (btnConfirmCancelAndRun) {
+        btnConfirmCancelAndRun.disabled = false;
+        btnConfirmCancelAndRun.textContent = 'Retry Cancel & Run';
+      }
+      if (btnKeepCurrentAudit) {
+        btnKeepCurrentAudit.disabled = false;
+      }
+    }
+  }
+
+  if (btnConfirmCancelAndRun) {
+    btnConfirmCancelAndRun.addEventListener('click', async () => {
+      if (typeof pendingAction === 'function') {
+        const action = pendingAction;
+        await cancelActiveJobAndExecute(action);
+      } else {
+        closeJobWarningModal();
+      }
+    });
+  }
+
+  async function requestCancelActiveJob(triggerBtn) {
+    if (!activeJobId) return;
+    const btns = [btnCancelAudit].filter(Boolean);
+    btns.forEach((b) => {
+      b.disabled = true;
+      b.textContent = 'Cancelling...';
+    });
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, {
+        method: 'POST',
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Cancel request failed');
+      }
+      if (cancelStatusNotice) {
+        cancelStatusNotice.textContent = 'Cancellation requested. Stopping active browser contexts and writing partial report...';
+        cancelStatusNotice.style.display = 'block';
+      }
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (cancelStatusNotice) {
+        cancelStatusNotice.textContent = err.name === 'AbortError'
+          ? 'Cancellation taking longer than expected. Retrying...'
+          : `Cancellation error: ${err.message}`;
+        cancelStatusNotice.style.display = 'block';
+      }
+      btns.forEach((b) => {
+        b.disabled = false;
+        b.textContent = 'Retry Cancel';
+      });
+    }
+  }
+
+  if (btnCancelAudit) {
+    btnCancelAudit.addEventListener('click', () => requestCancelActiveJob(btnCancelAudit));
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -240,6 +438,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
       stagedCard.style.display = 'flex';
       dropzone.style.display = 'none';
+      if (btnStartAudit) {
+        btnStartAudit.disabled = false;
+        btnStartAudit.textContent = 'Start Full Campaign Audit';
+      }
     } catch (err) {
       alert(`Error reading file: ${err.message}`);
     } finally {
@@ -248,11 +450,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  btnCancelStaged.addEventListener('click', () => {
-    stagedPath = null;
-    stagedCard.style.display = 'none';
-    dropzone.style.display = 'block';
-    fileInput.value = '';
+  // Allow drag & drop directly onto staged card to replace sheet seamlessly
+  stagedCard.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    stagedCard.classList.add('dragover');
+  });
+
+  stagedCard.addEventListener('dragleave', () => stagedCard.classList.remove('dragover'));
+
+  stagedCard.addEventListener('drop', (e) => {
+    e.preventDefault();
+    stagedCard.classList.remove('dragover');
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      handleFileUpload(e.dataTransfer.files[0]);
+    }
   });
 
   btnIncConcurrency.addEventListener('click', () => {
@@ -269,7 +480,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // 2. AUDIT EXECUTION & SSE STREAM
   // ─────────────────────────────────────────────────────────────
 
-  btnStartAudit.addEventListener('click', async () => {
+  async function executeStartAudit() {
     if (!stagedPath) return;
 
     btnStartAudit.disabled = true;
@@ -286,18 +497,32 @@ document.addEventListener('DOMContentLoaded', () => {
         body: formData,
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || 'Failed to start audit');
+      }
       const jobId = data.job_id;
+      activeJobId = jobId;
+      activeJobType = 'EXCEL';
 
       // Reset Live Results view
       resetLiveResults();
+      setJobControlsRunning(true, 'EXCEL', 'RUNNING');
       liveSection.style.display = 'block';
       liveSection.scrollIntoView({ behavior: 'smooth' });
 
       startSSEStream(jobId);
     } catch (err) {
       alert(`Failed to start audit: ${err.message}`);
-      btnStartAudit.disabled = false;
-      btnStartAudit.textContent = 'Start Full Campaign Audit';
+      setJobControlsRunning(false);
+    }
+  }
+
+  btnStartAudit.addEventListener('click', () => {
+    if (!stagedPath) return;
+    if (activeJobId) {
+      showJobWarningModal('EXCEL', () => executeStartAudit());
+    } else {
+      executeStartAudit();
     }
   });
 
@@ -310,6 +535,10 @@ document.addEventListener('DOMContentLoaded', () => {
     progressBarFill.style.width = '0%';
     liveVerdictBadge.className = 'verdict-badge pending';
     liveVerdictBadge.textContent = 'RUNNING';
+    if (cancelStatusNotice) {
+      cancelStatusNotice.style.display = 'none';
+      cancelStatusNotice.textContent = '';
+    }
     auditStats = { total: 0, completed: 0, passed: 0, warning: 0, failed: 0, fail_warning: 0 };
     ocrErrorPopupShownForRun = false;
   }
@@ -734,15 +963,21 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function startSSEStream(jobId) {
+  function startSSEStream(jobId, lastEventId = 0) {
     if (eventSource) eventSource.close();
-    eventSource = new EventSource(`/api/stream/${jobId}`);
+    const url = lastEventId > 0 ? `/api/stream/${jobId}?last_event_id=${lastEventId}` : `/api/stream/${jobId}`;
+    eventSource = new EventSource(url);
 
     eventSource.addEventListener('start', (e) => {
       const data = JSON.parse(e.data);
       const totalCamps = data.total_campaigns || 1;
-      liveRunTitle.textContent = `Live Audit Results (${totalCamps} Campaign${totalCamps > 1 ? 's' : ''})`;
-      liveRunSubtitle.textContent = `Total Placements: ${data.total_placements}`;
+      if (activeJobType === 'SINGLE_TAG' || data.campaign_id === 99999999) {
+        liveRunTitle.textContent = 'Single Tag Audit Result (In-Memory)';
+        liveRunSubtitle.textContent = `Model: ${data.target_model} | Type: ${data.campaign_type}`;
+      } else {
+        liveRunTitle.textContent = `Live Audit Results (${totalCamps} Campaign${totalCamps > 1 ? 's' : ''})`;
+        liveRunSubtitle.textContent = `Total Placements: ${data.total_placements}`;
+      }
       auditStats.total = data.total_placements;
       updateProgress();
 
@@ -756,7 +991,9 @@ document.addEventListener('DOMContentLoaded', () => {
             total_placements: data.total_placements,
           }];
       for (const camp of camps) {
-        createLiveCampaignCard(camp, { expanded: false });
+        if (!liveCampaignStates[camp.campaign_id]) {
+          createLiveCampaignCard(camp, { expanded: activeJobType === 'SINGLE_TAG' });
+        }
       }
     });
 
@@ -764,18 +1001,23 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = JSON.parse(e.data);
       let state = liveCampaignStates[data.campaign_id];
       if (!state) {
-        state = createLiveCampaignCard(data, { expanded: false });
+        state = createLiveCampaignCard(data, { expanded: activeJobType === 'SINGLE_TAG' });
       }
       state.check_id = data.check_id || state.check_id;
       if (state.badgeEl) {
         state.badgeEl.className = 'verdict-badge pending';
         state.badgeEl.textContent = 'RUNNING';
       }
-      liveRunSubtitle.textContent = `Running Campaign ${data.campaign_id} (${data.target_model} | ${data.campaign_type} | Check #${data.check_id})`;
+      if (activeJobType !== 'SINGLE_TAG') {
+        liveRunSubtitle.textContent = `Running Campaign ${data.campaign_id} (${data.target_model} | ${data.campaign_type} | Check #${data.check_id})`;
+      }
     });
 
     eventSource.addEventListener('placement_done', (e) => {
       const p = JSON.parse(e.data);
+      if (document.getElementById(`row-${p.placement_id}`)) {
+        return;
+      }
       auditStats.completed += 1;
       if (p.verdict === 'PASS') auditStats.passed += 1;
       else if (p.verdict === 'WARNING') auditStats.warning += 1;
@@ -791,6 +1033,11 @@ document.addEventListener('DOMContentLoaded', () => {
         else state.failed += 1;
         updateCampaignCardStats(state);
         renderPlacementRow(p, state.tbody);
+      }
+
+      if (p.summary_markdown) {
+        currentSummaryMd = p.summary_markdown;
+        currentReportJson = p;
       }
 
       updateProgress();
@@ -815,14 +1062,30 @@ document.addEventListener('DOMContentLoaded', () => {
         state.btnOpen.style.display = 'inline-flex';
         state.btnOpen.onclick = (ev) => {
           ev.stopPropagation();
-          viewPastCheck(data.campaign_id, state.check_id);
+          if (data.campaign_id === 99999999 && currentSummaryMd) {
+            modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
+            modalSummaryContent.textContent = currentSummaryMd;
+            modalSummary.style.display = 'flex';
+          } else {
+            viewPastCheck(data.campaign_id, state.check_id);
+          }
         };
       }
       if (state.btnDownload) {
         state.btnDownload.style.display = 'inline-flex';
         state.btnDownload.onclick = (ev) => {
           ev.stopPropagation();
-          downloadCampaignReportJson(data.campaign_id, state.check_id);
+          if (data.campaign_id === 99999999 && currentReportJson) {
+            const blob = new Blob([JSON.stringify(currentReportJson, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'report_single_tag.json';
+            a.click();
+            URL.revokeObjectURL(url);
+          } else {
+            downloadCampaignReportJson(data.campaign_id, state.check_id);
+          }
         };
       }
     });
@@ -830,21 +1093,57 @@ document.addEventListener('DOMContentLoaded', () => {
     eventSource.addEventListener('complete', (e) => {
       const data = JSON.parse(e.data);
       eventSource.close();
+      if (singleTagProgressTimer) {
+        clearInterval(singleTagProgressTimer);
+        singleTagProgressTimer = null;
+      }
+      if (activeJobType === 'SINGLE_TAG' && tagTestProgress) {
+        tagTestPct.textContent = '100%';
+        tagTestProgressFill.style.width = '100%';
+        tagTestStatus.textContent = 'Test completed!';
+      }
 
       liveVerdictBadge.className = `verdict-badge ${getVerdictBadgeClass(data.verdict)}`;
       liveVerdictBadge.textContent = getVerdictBadgeLabel(data.verdict);
 
-      btnStartAudit.disabled = false;
-      btnStartAudit.textContent = 'Start Full Campaign Audit';
-
+      activeJobId = null;
+      setJobControlsRunning(false);
       loadCampaignsTree();
+    });
+
+    eventSource.addEventListener('cancelled', (e) => {
+      const data = JSON.parse(e.data);
+      eventSource.close();
+      if (singleTagProgressTimer) {
+        clearInterval(singleTagProgressTimer);
+        singleTagProgressTimer = null;
+      }
+      if (activeJobType === 'SINGLE_TAG' && tagTestProgress) {
+        tagTestStatus.textContent = 'Test cancelled.';
+      }
+
+      liveVerdictBadge.className = 'verdict-badge cancelled';
+      liveVerdictBadge.textContent = '🚫 CANCELLED';
+
+      if (cancelStatusNotice && data.unrun_summary) {
+        cancelStatusNotice.textContent = data.unrun_summary;
+        cancelStatusNotice.style.display = 'block';
+      }
+
+      activeJobId = null;
+      setJobControlsRunning(false);
+      loadCampaignsTree();
+    });
+
+    eventSource.addEventListener('eof', () => {
+      eventSource.close();
     });
 
     eventSource.addEventListener('error', (e) => {
       console.error('SSE Error:', e);
-      eventSource.close();
-      btnStartAudit.disabled = false;
-      btnStartAudit.textContent = 'Start Full Campaign Audit';
+      if (eventSource.readyState === EventSource.CLOSED) {
+        setJobControlsRunning(false);
+      }
     });
   }
 
@@ -954,15 +1253,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  btnTestTag.addEventListener('click', async () => {
+  async function executeTestTag() {
     const tagHtml = singleTagInput.value.trim();
     if (!tagHtml) {
       alert('Please paste a DCM JavaScript tag first.');
       return;
     }
-
-    btnTestTag.disabled = true;
-    btnTestTag.textContent = 'Testing...';
 
     // Show percentage progress indicator
     tagTestProgress.style.display = 'block';
@@ -971,7 +1267,8 @@ document.addEventListener('DOMContentLoaded', () => {
     tagTestProgressFill.style.width = '10%';
     tagTestStatus.textContent = 'Validating tag syntax...';
 
-    const progressTimer = setInterval(() => {
+    if (singleTagProgressTimer) clearInterval(singleTagProgressTimer);
+    singleTagProgressTimer = setInterval(() => {
       if (currentPct < 85) {
         currentPct += 15;
         tagTestPct.textContent = `${currentPct}%`;
@@ -997,95 +1294,43 @@ document.addEventListener('DOMContentLoaded', () => {
         }),
       });
 
-      clearInterval(progressTimer);
-      tagTestPct.textContent = '100%';
-      tagTestProgressFill.style.width = '100%';
-      tagTestStatus.textContent = 'Test completed!';
-
+      const data = await res.json();
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || 'Test failed');
+        throw new Error(data.detail || 'Test failed');
       }
 
-      const p = await res.json();
+      activeJobId = data.job_id;
+      activeJobType = 'SINGLE_TAG';
+
       resetLiveResults();
+      setJobControlsRunning(true, 'SINGLE_TAG', 'RUNNING');
       liveRunTitle.textContent = 'Single Tag Audit Result (In-Memory)';
       liveRunSubtitle.textContent = `Model: ${tagModelInput.value} | Type: ${tagTypeInput.value}`;
-      liveVerdictBadge.className = `verdict-badge ${getVerdictBadgeClass(p.verdict)}`;
-      liveVerdictBadge.textContent = getVerdictBadgeLabel(p.verdict);
-
-      auditStats.total = 1;
-      auditStats.completed = 1;
-      if (p.verdict === 'PASS') auditStats.passed = 1;
-      else if (p.verdict === 'WARNING') auditStats.warning = 1;
-      else if (p.verdict === 'FAIL_WARNING') auditStats.fail_warning = 1;
-      else auditStats.failed = 1;
-
-      const singleState = createLiveCampaignCard({
-        campaign_id: 99999999,
-        target_model: tagModelInput.value,
-        campaign_type: tagTypeInput.value,
-        check_id: 1,
-        total_placements: 1,
-      }, { expanded: true });
-      singleState.completed = 1;
-      singleState.passed = p.verdict === 'PASS' ? 1 : 0;
-      singleState.warning = p.verdict === 'WARNING' ? 1 : 0;
-      singleState.failed = p.verdict === 'FAIL' ? 1 : 0;
-      singleState.fail_warning = p.verdict === 'FAIL_WARNING' ? 1 : 0;
-      updateCampaignCardStats(singleState);
-      if (singleState.badgeEl) {
-        singleState.badgeEl.className = `verdict-badge ${getVerdictBadgeClass(p.verdict)}`;
-        singleState.badgeEl.textContent = getVerdictBadgeLabel(p.verdict);
-      }
-
-      renderPlacementRow(p, singleState.tbody);
-      updateProgress();
-
-      if (p.summary_markdown) {
-        currentSummaryMd = p.summary_markdown;
-        currentReportJson = p;
-        if (modalSummaryContent) {
-          modalSummaryContent.textContent = p.summary_markdown;
-        }
-        if (singleState.btnOpen) {
-          singleState.btnOpen.style.display = 'inline-flex';
-          singleState.btnOpen.onclick = (ev) => {
-            ev.stopPropagation();
-            modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
-            modalSummaryContent.textContent = currentSummaryMd;
-            modalSummary.style.display = 'flex';
-          };
-        }
-        if (singleState.btnDownload) {
-          singleState.btnDownload.style.display = 'inline-flex';
-          singleState.btnDownload.onclick = (ev) => {
-            ev.stopPropagation();
-            const blob = new Blob([JSON.stringify(currentReportJson, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'report_single_tag.json';
-            a.click();
-            URL.revokeObjectURL(url);
-          };
-        }
-      }
-
       liveSection.style.display = 'block';
       liveSection.scrollIntoView({ behavior: 'smooth' });
 
-      const ocrFailure = detectOcrFailure(p);
-      if (ocrFailure) {
-        showOcrErrorModal(ocrFailure);
-      }
+      startSSEStream(data.job_id);
     } catch (err) {
-      clearInterval(progressTimer);
+      if (singleTagProgressTimer) {
+        clearInterval(singleTagProgressTimer);
+        singleTagProgressTimer = null;
+      }
       tagTestStatus.textContent = `Failed: ${err.message}`;
       alert(`Tag test failed: ${err.message}`);
-    } finally {
-      btnTestTag.disabled = false;
-      btnTestTag.textContent = 'Test Tag (In-Memory)';
+      setJobControlsRunning(false);
+    }
+  }
+
+  btnTestTag.addEventListener('click', () => {
+    const tagHtml = singleTagInput.value.trim();
+    if (!tagHtml) {
+      alert('Please paste a DCM JavaScript tag first.');
+      return;
+    }
+    if (activeJobId) {
+      showJobWarningModal('SINGLE_TAG', () => executeTestTag());
+    } else {
+      executeTestTag();
     }
   });
 
@@ -1312,7 +1557,135 @@ document.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => (btnCopySummary.textContent = 'Copy Markdown'), 2000);
   });
 
+  async function restoreCurrentJob() {
+    try {
+      const res = await fetch('/api/jobs/current');
+      if (!res.ok) return;
+      const job = await res.json();
+      if (!job || !job.job_id) return;
+
+      const isActive = ['RUNNING', 'CANCEL_REQUESTED', 'CANCELLING'].includes(job.status);
+      activeJobId = isActive ? job.job_id : null;
+      activeJobType = job.job_type;
+
+      resetLiveResults();
+      liveSection.style.display = 'block';
+
+      if (job.job_type === 'SINGLE_TAG') {
+        liveRunTitle.textContent = 'Single Tag Audit Result (In-Memory)';
+        liveRunSubtitle.textContent = `Model: ${job.target_model || 'Ranger'} | Type: ${job.campaign_type || 'RAQ'}`;
+      } else {
+        const camps = job.campaigns || [];
+        const totalCamps = camps.length || 1;
+        liveRunTitle.textContent = `Live Audit Results (${totalCamps} Campaign${totalCamps > 1 ? 's' : ''})`;
+        liveRunSubtitle.textContent = `Total Placements: ${job.total_placements}`;
+      }
+
+      const displayVerdict = job.verdict || (isActive ? 'RUNNING' : job.status);
+      if (isActive) {
+        liveVerdictBadge.className = 'verdict-badge pending';
+        liveVerdictBadge.textContent = job.status === 'RUNNING' ? 'RUNNING' : 'CANCELLING';
+      } else {
+        liveVerdictBadge.className = `verdict-badge ${getVerdictBadgeClass(displayVerdict)}`;
+        liveVerdictBadge.textContent = getVerdictBadgeLabel(displayVerdict);
+      }
+
+      auditStats.total = job.total_placements || 0;
+      auditStats.completed = job.completed_placements || 0;
+      auditStats.passed = (job.metrics && job.metrics.passed) || 0;
+      auditStats.warning = (job.metrics && job.metrics.warning) || 0;
+      auditStats.failed = (job.metrics && job.metrics.failed) || 0;
+      auditStats.fail_warning = (job.metrics && job.metrics.fail_warning) || 0;
+      updateProgress();
+
+      if (job.unrun_summary && cancelStatusNotice) {
+        cancelStatusNotice.textContent = job.unrun_summary;
+        cancelStatusNotice.style.display = 'block';
+      }
+
+      const camps = job.campaigns || [];
+      for (const camp of camps) {
+        const state = createLiveCampaignCard(camp, { expanded: job.job_type === 'SINGLE_TAG' });
+        if (!isActive && state.badgeEl) {
+          const cVerdict = camp.verdict || displayVerdict;
+          state.badgeEl.className = `verdict-badge ${getVerdictBadgeClass(cVerdict)}`;
+          state.badgeEl.textContent = getVerdictBadgeLabel(cVerdict);
+        }
+      }
+
+      for (const p of (job.results || [])) {
+        const cid = p.campaign_id || (job.job_type === 'SINGLE_TAG' ? 99999999 : null);
+        let state = cid ? liveCampaignStates[cid] : null;
+        if (!state && cid) {
+          state = createLiveCampaignCard({
+            campaign_id: cid,
+            target_model: job.target_model || 'Unknown',
+            campaign_type: job.campaign_type || 'Unknown',
+            check_id: 1,
+            total_placements: job.total_placements || 1,
+          }, { expanded: job.job_type === 'SINGLE_TAG' });
+        }
+        if (state) {
+          state.completed += 1;
+          if (p.verdict === 'PASS') state.passed += 1;
+          else if (p.verdict === 'WARNING') state.warning += 1;
+          else if (p.verdict === 'FAIL_WARNING') state.fail_warning += 1;
+          else state.failed += 1;
+          updateCampaignCardStats(state);
+          renderPlacementRow(p, state.tbody);
+        }
+        if (p.summary_markdown) {
+          currentSummaryMd = p.summary_markdown;
+          currentReportJson = p;
+        }
+      }
+
+      if (!isActive) {
+        for (const state of Object.values(liveCampaignStates)) {
+          if (state.btnOpen && (state.campaign_id !== 99999999 || currentSummaryMd)) {
+            state.btnOpen.style.display = 'inline-flex';
+            state.btnOpen.onclick = (ev) => {
+              ev.stopPropagation();
+              if (state.campaign_id === 99999999 && currentSummaryMd) {
+                modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
+                modalSummaryContent.textContent = currentSummaryMd;
+                modalSummary.style.display = 'flex';
+              } else {
+                viewPastCheck(state.campaign_id, state.check_id);
+              }
+            };
+          }
+          if (state.btnDownload && (state.campaign_id !== 99999999 || currentReportJson)) {
+            state.btnDownload.style.display = 'inline-flex';
+            state.btnDownload.onclick = (ev) => {
+              ev.stopPropagation();
+              if (state.campaign_id === 99999999 && currentReportJson) {
+                const blob = new Blob([JSON.stringify(currentReportJson, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'report_single_tag.json';
+                a.click();
+                URL.revokeObjectURL(url);
+              } else {
+                downloadCampaignReportJson(state.campaign_id, state.check_id);
+              }
+            };
+          }
+        }
+      }
+
+      setJobControlsRunning(isActive, job.job_type, job.status);
+      if (isActive) {
+        startSSEStream(job.job_id);
+      }
+    } catch (err) {
+      console.error('Failed to restore current job:', err);
+    }
+  }
+
   // Initial load
   loadCampaignsTree();
   checkDeviceGeminiKeyOnOpen();
+  restoreCurrentJob();
 });

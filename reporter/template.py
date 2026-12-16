@@ -206,6 +206,8 @@ def _badge(verdict: str) -> str:
         return "❌ FAIL"
     elif verdict == "FAIL_WARNING":
         return "❌ FAIL ⚠️"
+    elif verdict == "CANCELLED":
+        return "🚫 CANCELLED"
     return verdict
 
 
@@ -273,6 +275,12 @@ def render_summary(report: CheckReport) -> str:
         f"- Overall Result: {verdict_icon_badge}",
         "",
     ]
+
+    if report.cancellation_notice:
+        lines += [
+            f"> {report.cancellation_notice}",
+            "",
+        ]
 
     # ── Series Breakdown ─────────────────────────────────────────────────
     breakdown = _series_breakdown(report.placements)
@@ -453,6 +461,7 @@ def load_report_from_json(json_path: str | Path) -> CheckReport:
         fail_warning_placements=summary.get("fail_warning_placements", 0),
         check_folder_path=data.get("check_folder_path"),
         placements=placements,
+        cancellation_notice=data.get("cancellation_notice"),
     )
 
 
