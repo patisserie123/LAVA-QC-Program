@@ -757,3 +757,96 @@ body {
   justify-content: flex-end;
   gap: 10px;
 }
+
+/* NESTED CHECK ACCORDIONS & SERIES SEGREGATION */
+.check-node {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+
+.check-node:last-child {
+  margin-bottom: 0;
+}
+
+.check-node-header {
+  padding: 10px 14px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.check-node-header:hover {
+  background-color: #28354c;
+}
+
+.check-node-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.check-node-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.check-node-body {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+}
+
+.series-group {
+  margin-bottom: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+  background-color: var(--bg-primary);
+}
+
+.series-group:last-child {
+  margin-bottom: 0;
+}
+
+.series-group-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  background-color: var(--bg-surface-elevated);
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.88rem;
+}
+
+.series-group-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tag-count-pill {
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background-color: rgba(59, 130, 246, 0.15);
+  color: #60a5fa;
+  font-weight: 600;
+}
+
+.btn-view-all-checks {
+  margin-top: 8px;
+  width: 100%;
+  text-align: center;
+  padding: 8px 12px;
+  font-size: 0.82rem;
+}

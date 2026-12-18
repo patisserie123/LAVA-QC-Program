@@ -407,3 +407,52 @@ def test_expired_lease_job_stream_closes_with_eof(tmp_path, monkeypatch):
     assert job is not None
     assert job["status"] == "FAILED"
     assert job["verdict"] == "SERVER_LOST"
+
+
+def test_delete_individual_check(tmp_path, monkeypatch):
+    import database
+    import server
+
+    test_db = tmp_path / "test_delete_check.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
+    out_dir = tmp_path / "output"
+    monkeypatch.setattr(server, "OUTPUT_DIR", out_dir)
+
+    cid = 12345
+    camp_dir = out_dir / str(cid)
+    c1_dir = camp_dir / "checks" / "1"
+    c2_dir = camp_dir / "checks" / "2"
+    c1_dir.mkdir(parents=True, exist_ok=True)
+    c2_dir.mkdir(parents=True, exist_ok=True)
+
+    r1_path = c1_dir / f"report_campaign{cid}_check1.json"
+    s1_path = c1_dir / f"summary_campaign{cid}_check1.md"
+    r1_path.write_text('{"check_id": 1}', encoding="utf-8")
+    s1_path.write_text("# Summary 1", encoding="utf-8")
+
+    r2_path = c2_dir / f"report_campaign{cid}_check2.json"
+    s2_path = c2_dir / f"summary_campaign{cid}_check2.md"
+    r2_path.write_text('{"check_id": 2}', encoding="utf-8")
+    s2_path.write_text("# Summary 2", encoding="utf-8")
+
+    database.upsert_campaign(cid, str(camp_dir), db_path=test_db)
+    database.insert_check(cid, "2026-12-16T01:00:00+00:00", "FULL", "PASS", str(r1_path), str(s1_path), check_num=1, db_path=test_db)
+    database.insert_check(cid, "2026-12-16T02:00:00+00:00", "FULL", "FAIL", str(r2_path), str(s2_path), check_num=2, db_path=test_db)
+
+    res = client.delete(f"/api/campaigns/{cid}/checks/1")
+    assert res.status_code == 200
+    assert res.json() == {"status": "success", "campaign_id": cid, "check_id": 1}
+
+    assert not c1_dir.exists()
+    assert c2_dir.exists()
+    assert r2_path.exists()
+
+    remaining = database.get_campaign_checks(cid, db_path=test_db)
+    assert len(remaining) == 1
+    assert remaining[0]["check_num"] == 2
+    assert database.get_campaign_record(cid, db_path=test_db) is not None
+
+    res_404 = client.delete(f"/api/campaigns/{cid}/checks/999")
+    assert res_404.status_code == 404

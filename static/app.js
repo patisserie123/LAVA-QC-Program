@@ -110,6 +110,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const modalSummaryTitle = document.getElementById('modal-summary-title');
   const btnCloseModal = document.getElementById('btn-close-modal');
   const btnDismissModal = document.getElementById('btn-dismiss-modal');
+  const btnDownloadSummary = document.getElementById('btn-download-summary');
   const btnCopySummary = document.getElementById('btn-copy-summary');
 
   // OCR Error Modal Elements
@@ -170,13 +171,43 @@ document.addEventListener('DOMContentLoaded', () => {
   let stagedPath = null;
   let concurrency = 8;
   let currentSummaryMd = '';
+  let currentSummaryFilename = 'summary.md';
   let currentReportJson = null;
+  let campaignsById = new Map();
   let eventSource = null;
   let activeJobId = null;
   let activeJobType = null;
   let singleTagProgressTimer = null;
   let auditStats = { total: 0, completed: 0, passed: 0, warning: 0, failed: 0, fail_warning: 0 };
   let ocrErrorPopupShownForRun = false;
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatCheckDateTimeUtc7(isoString) {
+    if (!isoString) return '—';
+    let str = String(isoString).trim();
+    if (!/[Zz]|[+-]\d{2}:?\d{2}$/.test(str)) {
+      str += 'Z';
+    }
+    const d = new Date(str);
+    if (isNaN(d.getTime())) return isoString;
+    const utc7 = new Date(d.getTime() + 7 * 3600 * 1000);
+    const YYYY = utc7.getUTCFullYear();
+    const MM = String(utc7.getUTCMonth() + 1).padStart(2, '0');
+    const DD = String(utc7.getUTCDate()).padStart(2, '0');
+    const HH = String(utc7.getUTCHours()).padStart(2, '0');
+    const min = String(utc7.getUTCMinutes()).padStart(2, '0');
+    const ss = String(utc7.getUTCSeconds()).padStart(2, '0');
+    return `${YYYY}-${MM}-${DD} Time: ${HH}:${min}:${ss} (UTC+7)`;
+  }
 
   function getVerdictBadgeClass(verdict) {
     if (verdict === 'PASS') return 'pass';
@@ -526,6 +557,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  if (btnCancelStaged) {
+    btnCancelStaged.addEventListener('click', () => {
+      stagedPath = null;
+      if (fileInput) fileInput.value = '';
+      stagedCard.style.display = 'none';
+      dropzone.style.display = '';
+    });
+  }
+
   let liveCampaignStates = {};
 
   function resetLiveResults() {
@@ -861,6 +901,114 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function getOrCreateSeriesGroup(containerEl, seriesMap, seriesName) {
+    if (seriesMap[seriesName]) {
+      return seriesMap[seriesName];
+    }
+    const group = document.createElement('div');
+    group.className = 'series-group';
+    group.dataset.series = seriesName;
+
+    const header = document.createElement('div');
+    header.className = 'series-group-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'series-group-title-wrap';
+
+    const title = document.createElement('strong');
+    title.textContent = seriesName;
+
+    const countPill = document.createElement('span');
+    countPill.className = 'tag-count-pill';
+    countPill.textContent = '0 tags';
+
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(countPill);
+
+    const verdictBadge = document.createElement('span');
+    verdictBadge.className = 'verdict-badge pass';
+    verdictBadge.textContent = 'PASS';
+
+    header.appendChild(titleWrap);
+    header.appendChild(verdictBadge);
+
+    const tableResp = document.createElement('div');
+    tableResp.className = 'table-responsive';
+
+    const table = document.createElement('table');
+    table.className = 'data-table';
+    table.innerHTML = `
+      <thead>
+        <tr>
+          <th>Placement</th>
+          <th>Size</th>
+          <th>Series</th>
+          <th>Load</th>
+          <th>Safety</th>
+          <th>Creatives</th>
+          <th>Failure / Warning Details</th>
+        </tr>
+      </thead>
+    `;
+    const tbody = document.createElement('tbody');
+    table.appendChild(tbody);
+    tableResp.appendChild(table);
+
+    group.appendChild(header);
+    group.appendChild(tableResp);
+    containerEl.appendChild(group);
+
+    const entry = {
+      groupEl: group,
+      tbody: tbody,
+      countPill: countPill,
+      verdictBadge: verdictBadge,
+      count: 0,
+      totalExpected: null,
+      placements: [],
+    };
+    seriesMap[seriesName] = entry;
+    return entry;
+  }
+
+  function addPlacementToSeriesContainer(containerEl, seriesMap, p) {
+    if (!containerEl) return;
+    const seriesName = p.series_canonical || (p.series_raw ? p.series_raw : 'No Series');
+    const group = getOrCreateSeriesGroup(containerEl, seriesMap, seriesName);
+    group.placements.push(p);
+    group.count += 1;
+    const tagLabel = group.totalExpected !== null ? group.totalExpected : group.count;
+    group.countPill.textContent = `${tagLabel} tag${tagLabel === 1 ? '' : 's'}`;
+
+    let hasFail = false;
+    let hasWarn = false;
+    for (const item of group.placements) {
+      if (item.verdict === 'FAIL' || item.verdict === 'FAIL_WARNING') hasFail = true;
+      if (item.verdict === 'WARNING' || item.verdict === 'FAIL_WARNING') hasWarn = true;
+    }
+    let seriesVerdict = 'PASS';
+    if (hasFail && hasWarn) seriesVerdict = 'FAIL_WARNING';
+    else if (hasFail) seriesVerdict = 'FAIL';
+    else if (hasWarn) seriesVerdict = 'WARNING';
+
+    group.verdictBadge.className = `verdict-badge ${getVerdictBadgeClass(seriesVerdict)}`;
+    group.verdictBadge.textContent = getVerdictBadgeLabel(seriesVerdict);
+
+    renderPlacementRow(p, group.tbody);
+  }
+
+  function renderSeriesGroupedPlacements(containerEl, placements) {
+    containerEl.innerHTML = '';
+    if (!placements || placements.length === 0) {
+      containerEl.innerHTML = '<div class="muted-text">No placements recorded for this check.</div>';
+      return;
+    }
+    const seriesMap = {};
+    for (const p of placements) {
+      addPlacementToSeriesContainer(containerEl, seriesMap, p);
+    }
+  }
+
   function createLiveCampaignCard(camp, { expanded = false } = {}) {
     const cid = camp.campaign_id;
     const card = document.createElement('div');
@@ -886,22 +1034,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       </div>
       <div class="live-campaign-body" id="live-campaign-body-${cid}" style="display:${expanded ? 'block' : 'none'};">
-        <div class="table-responsive">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Placement</th>
-                <th>Size</th>
-                <th>Series</th>
-                <th>Load</th>
-                <th>Safety</th>
-                <th>Creatives</th>
-                <th>Failure / Warning Details</th>
-              </tr>
-            </thead>
-            <tbody id="live-table-body-${cid}"></tbody>
-          </table>
-        </div>
+        <div class="live-series-container" id="live-series-container-${cid}"></div>
       </div>
     `;
 
@@ -920,6 +1053,9 @@ document.addEventListener('DOMContentLoaded', () => {
       container.appendChild(card);
     }
 
+    const seriesContainer = card.querySelector(`#live-series-container-${cid}`);
+    const seriesMap = {};
+
     liveCampaignStates[cid] = {
       campaign_id: cid,
       check_id: camp.check_id || 1,
@@ -929,12 +1065,21 @@ document.addEventListener('DOMContentLoaded', () => {
       warning: 0,
       failed: 0,
       fail_warning: 0,
-      tbody: card.querySelector(`#live-table-body-${cid}`),
+      seriesContainer: seriesContainer,
+      seriesMap: seriesMap,
       countsEl: card.querySelector(`#live-campaign-counts-${cid}`),
       badgeEl: card.querySelector(`#live-campaign-badge-${cid}`),
       btnOpen: card.querySelector(`#btn-open-summary-${cid}`),
       btnDownload: card.querySelector(`#btn-download-json-${cid}`),
     };
+
+    if (camp.series_counts) {
+      for (const [sName, sTotal] of Object.entries(camp.series_counts)) {
+        const group = getOrCreateSeriesGroup(seriesContainer, seriesMap, sName);
+        group.totalExpected = sTotal;
+        group.countPill.textContent = `${sTotal} tag${sTotal === 1 ? '' : 's'}`;
+      }
+    }
 
     return liveCampaignStates[cid];
   }
@@ -962,6 +1107,7 @@ document.addEventListener('DOMContentLoaded', () => {
       alert(`Could not download JSON: ${err.message}`);
     }
   }
+  window.downloadCampaignReportJson = downloadCampaignReportJson;
 
   function startSSEStream(jobId, lastEventId = 0) {
     if (eventSource) eventSource.close();
@@ -1002,6 +1148,12 @@ document.addEventListener('DOMContentLoaded', () => {
       let state = liveCampaignStates[data.campaign_id];
       if (!state) {
         state = createLiveCampaignCard(data, { expanded: activeJobType === 'SINGLE_TAG' });
+      } else if (data.series_counts) {
+        for (const [sName, sTotal] of Object.entries(data.series_counts)) {
+          const group = getOrCreateSeriesGroup(state.seriesContainer, state.seriesMap, sName);
+          group.totalExpected = sTotal;
+          group.countPill.textContent = `${sTotal} tag${sTotal === 1 ? '' : 's'}`;
+        }
       }
       state.check_id = data.check_id || state.check_id;
       if (state.badgeEl) {
@@ -1032,7 +1184,7 @@ document.addEventListener('DOMContentLoaded', () => {
         else if (p.verdict === 'FAIL_WARNING') state.fail_warning += 1;
         else state.failed += 1;
         updateCampaignCardStats(state);
-        renderPlacementRow(p, state.tbody);
+        addPlacementToSeriesContainer(state.seriesContainer, state.seriesMap, p);
       }
 
       if (p.summary_markdown) {
@@ -1063,6 +1215,7 @@ document.addEventListener('DOMContentLoaded', () => {
         state.btnOpen.onclick = (ev) => {
           ev.stopPropagation();
           if (data.campaign_id === 99999999 && currentSummaryMd) {
+            currentSummaryFilename = 'summary_single_tag.md';
             modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
             modalSummaryContent.textContent = currentSummaryMd;
             modalSummary.style.display = 'flex';
@@ -1158,7 +1311,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderPlacementRow(p, targetTbody) {
     if (!targetTbody) return;
     const tr = document.createElement('tr');
-    tr.id = `row-${p.placement_id}`;
+    if (targetTbody.closest('.live-campaign-card')) {
+      tr.id = `row-${p.placement_id}`;
+    }
 
     const isPass = p.verdict === 'PASS';
     const seriesText = p.series_canonical || (p.series_raw ? p.series_raw : 'No Series');
@@ -1346,12 +1501,15 @@ document.addEventListener('DOMContentLoaded', () => {
       const campaigns = await res.json();
 
       if (!campaigns || campaigns.length === 0) {
+        campaignsById.clear();
         campaignsTree.innerHTML = '<div class="empty-state">No campaigns audited yet. Upload a media plan above to begin.</div>';
         return;
       }
 
+      campaignsById.clear();
       campaignsTree.innerHTML = '';
       for (const camp of campaigns) {
+        campaignsById.set(camp.campaign_id, camp);
         const node = createCampaignAccordionNode(camp);
         campaignsTree.appendChild(node);
       }
@@ -1364,144 +1522,167 @@ document.addEventListener('DOMContentLoaded', () => {
     const div = document.createElement('div');
     div.className = 'tree-node';
 
-    const runsBadges = (camp.checks || [])
-      .map(
-        (ch) => {
-          const cNum = ch.check_num || ch.check_id;
-          let bg = 'var(--danger-bg)';
-          let fg = 'var(--danger)';
-          if (ch.check_result === 'PASS') {
-            bg = 'var(--success-bg)';
-            fg = 'var(--success)';
-          } else if (ch.check_result === 'WARNING') {
-            bg = 'var(--warning-bg)';
-            fg = 'var(--warning)';
-          }
-          return `<span style="margin-left:6px;font-size:0.75rem;padding:2px 6px;border-radius:4px;background:${bg};color:${fg};cursor:pointer;" onclick="event.stopPropagation();viewPastCheck(${camp.campaign_id}, ${cNum})">Check #${cNum}: ${ch.check_result}</span>`;
-        }
-      )
-      .join('');
-
-    const icon = getVerdictIcon(camp.latest_result);
-    const latestCheckNum = camp.checks && camp.checks[0] ? (camp.checks[0].check_num || camp.checks[0].check_id) : '';
+    const latestVerdict = camp.latest_result || 'PENDING';
+    const badgeHtml = camp.latest_result
+      ? `<span class="verdict-badge ${getVerdictBadgeClass(latestVerdict)}" style="font-size:0.72rem;padding:2px 8px;margin-left:8px;">${getVerdictBadgeLabel(latestVerdict)}</span>`
+      : '';
+    const safeName = escapeHtml(camp.campaign_name || `Campaign ${camp.campaign_id}`);
+    const escapedJsName = (camp.campaign_name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
     div.innerHTML = `
       <div class="tree-node-header" onclick="toggleCampaignDetails(${camp.campaign_id}, this)">
-        <div>
-          <span>▼</span> <strong>${camp.campaign_name} (${camp.campaign_id})</strong> ${icon}
-          <span class="muted-text" style="margin-left:8px;">${camp.total_checks} Run(s)</span>
-          ${runsBadges}
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+          <span class="tree-arrow">►</span>
+          <strong>${safeName} (${camp.total_checks})</strong>
+          <span class="muted-text" style="font-size:0.8rem;">ID: ${camp.campaign_id}</span>
+          ${badgeHtml}
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
-          <button class="btn btn-outline" style="font-size:0.75rem;padding:3px 8px;" onclick="event.stopPropagation();viewPastCheck(${camp.campaign_id}, ${latestCheckNum})">View Latest Report</button>
-          <button class="btn btn-delete" style="font-size:0.75rem;padding:3px 8px;" onclick="event.stopPropagation();deleteCampaign(${camp.campaign_id}, '${(camp.campaign_name || '').replace(/'/g, "\\'")}')">🗑️ Delete</button>
+          <button class="btn btn-delete" style="font-size:0.75rem;padding:3px 8px;" onclick="event.stopPropagation();deleteCampaign(${camp.campaign_id}, '${escapedJsName}')">🗑️ Delete</button>
         </div>
       </div>
-      <div class="tree-node-body" id="camp-body-${camp.campaign_id}" style="display:none;">
-        <div class="muted-text">Loading placement hierarchy...</div>
-      </div>
+      <div class="tree-node-body" id="camp-body-${camp.campaign_id}" style="display:none;"></div>
     `;
     return div;
   }
 
-  window.toggleCampaignDetails = async function (campaignId, headerElem) {
+  function createCheckAccordionNode(campaignId, ch) {
+    const cNum = ch.check_num || ch.check_id;
+    const node = document.createElement('div');
+    node.className = 'check-node';
+    node.id = `check-node-${campaignId}-${cNum}`;
+
+    const formattedDt = formatCheckDateTimeUtc7(ch.check_date);
+    const badgeClass = getVerdictBadgeClass(ch.check_result);
+    const badgeLabel = getVerdictBadgeLabel(ch.check_result);
+
+    node.innerHTML = `
+      <div class="check-node-header">
+        <div class="check-node-meta">
+          <span class="check-arrow">►</span>
+          <strong>Check #${cNum}</strong>
+          <span class="verdict-badge ${badgeClass}" style="font-size:0.72rem;padding:2px 8px;">${badgeLabel}</span>
+          <span class="muted-text" style="font-size:0.8rem;">${escapeHtml(formattedDt)}</span>
+        </div>
+        <div class="check-node-actions">
+          <button type="button" class="btn btn-outline" style="font-size:0.74rem;padding:3px 8px;" onclick="event.stopPropagation();viewPastCheck(${campaignId}, ${cNum})">Open summary.md</button>
+          <button type="button" class="btn btn-outline" style="font-size:0.74rem;padding:3px 8px;" onclick="event.stopPropagation();downloadCampaignReportJson(${campaignId}, ${cNum})">Download .json</button>
+          <button type="button" class="btn btn-delete" style="font-size:0.74rem;padding:3px 8px;" onclick="event.stopPropagation();deleteCheck(${campaignId}, ${cNum})">🗑️ Delete</button>
+        </div>
+      </div>
+      <div class="check-node-body" id="check-body-${campaignId}-${cNum}" style="display:none;"></div>
+    `;
+
+    const headerEl = node.querySelector('.check-node-header');
+    const bodyEl = node.querySelector(`#check-body-${campaignId}-${cNum}`);
+    const arrowEl = node.querySelector('.check-arrow');
+
+    headerEl.addEventListener('click', async (e) => {
+      if (e.target.closest('button')) return;
+      const isOpen = bodyEl.style.display === 'block';
+      if (isOpen) {
+        bodyEl.style.display = 'none';
+        arrowEl.textContent = '►';
+        return;
+      }
+      bodyEl.style.display = 'block';
+      arrowEl.textContent = '▼';
+
+      if (bodyEl.dataset.loaded === '1') return;
+      bodyEl.innerHTML = '<div class="muted-text">Loading check details...</div>';
+      try {
+        const res = await fetch(`/api/campaigns/${campaignId}/checks/${cNum}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const placements = (data.report && data.report.placements) || [];
+        renderSeriesGroupedPlacements(bodyEl, placements);
+        bodyEl.dataset.loaded = '1';
+      } catch (err) {
+        bodyEl.innerHTML = `<div class="muted-text">Failed to load check details: ${escapeHtml(err.message)}</div>`;
+      }
+    });
+
+    return node;
+  }
+
+  window.toggleCampaignDetails = function (campaignId, headerElem) {
     const bodyElem = document.getElementById(`camp-body-${campaignId}`);
     if (!bodyElem) return;
 
+    const arrowEl = headerElem.querySelector('.tree-arrow');
     if (bodyElem.style.display === 'block') {
       bodyElem.style.display = 'none';
-      headerElem.querySelector('span').textContent = '►';
-    } else {
-      bodyElem.style.display = 'block';
-      headerElem.querySelector('span').textContent = '▼';
-
-      // Load hierarchy
-      try {
-        const res = await fetch(`/api/campaigns/${campaignId}`);
-        const data = await res.json();
-        renderCampaignHierarchy(data, bodyElem);
-      } catch (err) {
-        bodyElem.innerHTML = `<div class="muted-text">Failed to load details: ${err.message}</div>`;
-      }
-    }
-  };
-
-  function renderCampaignHierarchy(campData, container) {
-    const seriesMap = campData.series || {};
-    const placements = campData.placements || [];
-
-    let html = '';
-    const seriesKeys = Object.keys(seriesMap);
-
-    if (seriesKeys.length === 0) {
-      container.innerHTML = '<div class="muted-text">No placements recorded in campaign.json</div>';
+      if (arrowEl) arrowEl.textContent = '►';
       return;
     }
 
-    seriesKeys.forEach((sName) => {
-      const pIds = seriesMap[sName];
-      const seriesPlacements = placements.filter((p) => pIds.includes(p.placement_id));
-      const allPassed = seriesPlacements.every((p) => p.verdict === 'PASS');
-      const hasFail = seriesPlacements.some((p) => p.verdict === 'FAIL' || p.verdict === 'FAIL_WARNING');
-      const seriesIcon = allPassed ? '✅' : (hasFail ? '❌' : '⚠️');
+    bodyElem.style.display = 'block';
+    if (arrowEl) arrowEl.textContent = '▼';
 
-      html += `
-        <div class="series-group">
-          <div class="series-group-title">
-            <strong>${sName}</strong> (${seriesPlacements.length} Placements) ${seriesIcon}
-          </div>
-          <div class="series-placements">
-      `;
+    if (bodyElem.dataset.loaded === '1') return;
 
-      seriesPlacements.forEach((p) => {
-        const pIcon = getVerdictIcon(p.verdict);
-        let creativesInfo = '';
-        if (p.creatives && p.creatives.length > 0) {
-          creativesInfo = `<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">`;
-          p.creatives.forEach((c) => {
-            const cIcon = c.adsafe_observed ? '✅ Passed' : '❌ Failed';
-            const rotLabel = c.rotation_fraction ? `${c.rotation_percentage}% (${c.rotation_fraction})` : `${c.rotation_percentage}%`;
-            let shotUrl = c.screenshot_url || '';
-            if (!shotUrl && c.screenshot_path) {
-              const idx = c.screenshot_path.indexOf('/output/');
-              if (idx !== -1) shotUrl = c.screenshot_path.slice(idx);
-            }
-            const imgHtml = shotUrl
-              ? `<br><a href="${shotUrl}" target="_blank"><img src="${shotUrl}" style="max-height:80px;max-width:120px;border-radius:4px;border:1px solid #cbd5e1;margin-top:4px;display:block;"></a>`
-              : '';
-            creativesInfo += `
-              <span style="font-size:0.75rem;padding:2px 8px;border-radius:4px;background:var(--bg-primary);border:1px solid var(--border-color);">
-                <strong>Creative ${c.creative_id}</strong> (${rotLabel}) — ${cIcon}${imgHtml}
-              </span>
-            `;
-          });
-          creativesInfo += `</div>`;
+    const camp = campaignsById.get(campaignId);
+    const checks = (camp && camp.checks) || [];
+    bodyElem.innerHTML = '';
+
+    if (checks.length === 0) {
+      bodyElem.innerHTML = '<div class="muted-text">No checks recorded for this campaign.</div>';
+      bodyElem.dataset.loaded = '1';
+      return;
+    }
+
+    const recentChecks = checks.slice(0, 5);
+    for (const ch of recentChecks) {
+      bodyElem.appendChild(createCheckAccordionNode(campaignId, ch));
+    }
+
+    if (checks.length > 5) {
+      const olderContainer = document.createElement('div');
+      olderContainer.style.display = 'none';
+      olderContainer.style.marginTop = '8px';
+
+      const btnViewAll = document.createElement('button');
+      btnViewAll.type = 'button';
+      btnViewAll.className = 'btn btn-outline btn-view-all-checks';
+      btnViewAll.textContent = `View all (${checks.length} checks)`;
+
+      let olderRendered = false;
+      btnViewAll.addEventListener('click', () => {
+        if (!olderRendered) {
+          for (const ch of checks.slice(5)) {
+            olderContainer.appendChild(createCheckAccordionNode(campaignId, ch));
+          }
+          olderRendered = true;
         }
-
-        const pFolderHtml = p.folder_path
-          ? `<div class="muted-text" style="font-size:0.7rem;font-family:monospace;margin-top:2px;color:#64748b;" title="Local disk directory">📁 ${p.folder_path}</div>`
-          : '';
-
-        html += `
-          <div class="placement-item">
-            <div class="placement-item-header">
-              <span><strong>Placement ${p.placement_id}</strong> (${p.declared_dimension}) ${pIcon}</span>
-              <span class="muted-text">${p.failures && p.failures.length > 0 ? p.failures[0] : 'All checks passed'}</span>
-            </div>
-            ${pFolderHtml}
-            ${creativesInfo}
-          </div>
-        `;
+        const isShowing = olderContainer.style.display === 'block';
+        olderContainer.style.display = isShowing ? 'none' : 'block';
+        btnViewAll.textContent = isShowing ? `View all (${checks.length} checks)` : 'Show recent 5 checks';
       });
 
-      html += `
-          </div>
-        </div>
-      `;
-    });
+      bodyElem.appendChild(olderContainer);
+      bodyElem.appendChild(btnViewAll);
+    }
 
-    container.innerHTML = html;
-  }
+    bodyElem.dataset.loaded = '1';
+  };
+
+  window.deleteCheck = async function (campaignId, checkNum) {
+    if (!confirm(`Are you sure you want to delete Check #${checkNum} for Campaign ${campaignId}?\nIts report and screenshots on disk will be permanently removed.`)) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/checks/${checkNum}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Delete failed');
+      }
+      await loadCampaignsTree();
+    } catch (err) {
+      alert(`Error deleting check: ${err.message}`);
+    }
+  };
 
   window.deleteCampaign = async function (campaignId, campaignName) {
     if (!confirm(`Are you sure you want to delete campaign "${campaignName}" (ID: ${campaignId})?\nAll stored check reports, data, and snapshots will be permanently removed.`)) {
@@ -1527,6 +1708,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = await fetch(`/api/campaigns/${campaignId}/checks/${checkId}`);
       const data = await res.json();
       currentSummaryMd = data.summary_markdown;
+      currentSummaryFilename = `summary_campaign${campaignId}_check${checkId}.md`;
       currentReportJson = data.report;
 
       modalSummaryTitle.textContent = `Report: Campaign ${campaignId} — Check #${checkId}`;
@@ -1550,6 +1732,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
   btnCloseModal.addEventListener('click', () => (modalSummary.style.display = 'none'));
   btnDismissModal.addEventListener('click', () => (modalSummary.style.display = 'none'));
+
+  if (btnDownloadSummary) {
+    btnDownloadSummary.addEventListener('click', () => {
+      const blob = new Blob([currentSummaryMd || ''], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = currentSummaryFilename || 'summary.md';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  }
 
   btnCopySummary.addEventListener('click', () => {
     navigator.clipboard.writeText(currentSummaryMd);
@@ -1632,7 +1826,7 @@ document.addEventListener('DOMContentLoaded', () => {
           else if (p.verdict === 'FAIL_WARNING') state.fail_warning += 1;
           else state.failed += 1;
           updateCampaignCardStats(state);
-          renderPlacementRow(p, state.tbody);
+          addPlacementToSeriesContainer(state.seriesContainer, state.seriesMap, p);
         }
         if (p.summary_markdown) {
           currentSummaryMd = p.summary_markdown;
@@ -1647,6 +1841,7 @@ document.addEventListener('DOMContentLoaded', () => {
             state.btnOpen.onclick = (ev) => {
               ev.stopPropagation();
               if (state.campaign_id === 99999999 && currentSummaryMd) {
+                currentSummaryFilename = 'summary_single_tag.md';
                 modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
                 modalSummaryContent.textContent = currentSummaryMd;
                 modalSummary.style.display = 'flex';

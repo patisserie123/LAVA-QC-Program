@@ -104,6 +104,7 @@ async def test_single_tag(
     Analyzes dimension from the tag itself and checks it with the creative.
     Saves preview screenshots under output/preview/ so they are served to the UI.
     """
+    check_start_iso = datetime.now(timezone.utc).isoformat()
     preview_dir = OUTPUT_DIR / "preview"
     # Clean previous preview files
     if preview_dir.exists():
@@ -215,7 +216,7 @@ async def test_single_tag(
         advertiser_name="Ford Vietnam Display",
         target_model=target_model,
         campaign_type=campaign_type,
-        check_date=datetime.now(timezone.utc).isoformat(),
+        check_date=check_start_iso,
         check_scope="SINGLE_TAG",
         check_result=placement.verdict,
         total_placements=1,
@@ -367,9 +368,15 @@ async def run_full_audit(
             checks_base.mkdir(parents=True, exist_ok=True)
 
             check_id = _next_check_id(campaign_id)
+            check_start_iso = datetime.now(timezone.utc).isoformat()
 
             check_dir = checks_base / str(check_id)
             check_dir.mkdir(parents=True, exist_ok=True)
+
+            series_counts = {}
+            for p in c_placements:
+                s_name = p.series_canonical or p.series_raw or "No Series"
+                series_counts[s_name] = series_counts.get(s_name, 0) + 1
 
             if on_event:
                 on_event("campaign_start", {
@@ -379,6 +386,7 @@ async def run_full_audit(
                     "campaign_type": campaign_type,
                     "check_id": check_id,
                     "total_placements": len(c_placements),
+                    "series_counts": series_counts,
                 })
 
             camp_json_path = camp_dir / f"campaign_{campaign_id}.json"
@@ -597,7 +605,7 @@ async def run_full_audit(
                 advertiser_name=advertiser_name,
                 target_model=target_model,
                 campaign_type=campaign_type,
-                check_date=now_iso,
+                check_date=check_start_iso,
                 check_scope=check_scope,
                 check_result=overall_verdict,
                 total_placements=total,
@@ -620,7 +628,7 @@ async def run_full_audit(
                 "advertiser_name": advertiser_name,
                 "target_model": target_model,
                 "campaign_type": campaign_type,
-                "check_date": now_iso,
+                "check_date": check_start_iso,
                 "check_scope": check_scope,
                 "check_result": overall_verdict,
                 "cancellation_notice": cancellation_notice,
@@ -654,7 +662,7 @@ async def run_full_audit(
             # 4. Update SQLite index
             db_check_id = database.insert_check(
                 campaign_id=campaign_id,
-                check_date=now_iso,
+                check_date=check_start_iso,
                 check_scope=check_scope,
                 check_result=overall_verdict,
                 report_path=str(report_json_path),
@@ -766,8 +774,9 @@ async def run_full_audit(
 
         return last_report_dict
     finally:
-        # Cleanup staged excel file post-audit
-        if excel_path and excel_path.exists():
+        # Keep staged excel file if the job was cancelled so the user can re-run it
+        # from the still-visible staged card without re-uploading.
+        if excel_path and excel_path.exists() and not (cancel_event and cancel_event.is_set()):
             try:
                 if "staging" in excel_path.parts:
                     excel_path.unlink(missing_ok=True)

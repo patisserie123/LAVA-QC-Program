@@ -679,12 +679,45 @@ async def api_get_check_report(campaign_id: int, check_id: int):
         raise HTTPException(status_code=404, detail="Check report not found.")
 
     report_data = json.loads(report_json_path.read_text(encoding="utf-8"))
+    for placement in report_data.get("placements", []):
+        for creative in placement.get("creatives", []):
+            if not creative.get("screenshot_url") and creative.get("screenshot_path"):
+                try:
+                    rel = Path(creative["screenshot_path"]).relative_to(OUTPUT_DIR)
+                    creative["screenshot_url"] = f"/output/{rel.as_posix()}"
+                except ValueError:
+                    pass
     summary_text = summary_md_path.read_text(encoding="utf-8") if summary_md_path.exists() else ""
 
     return {
         "report": report_data,
         "summary_markdown": summary_text,
     }
+
+
+@app.delete("/api/campaigns/{campaign_id}/checks/{check_id}")
+async def api_delete_check(campaign_id: int, check_id: int):
+    """Deletes an individual check from SQLite and removes its folder on disk."""
+    deleted = database.delete_check(campaign_id, check_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Check not found.")
+
+    check_num = deleted.get("check_num") or check_id
+    check_dir = OUTPUT_DIR / str(campaign_id) / "checks" / str(check_num)
+    if check_dir.exists():
+        shutil.rmtree(check_dir, ignore_errors=True)
+
+    # Clean up report_path and summary_path if they exist outside check_dir
+    for key in ("report_path", "summary_path"):
+        if deleted.get(key):
+            try:
+                p = Path(deleted[key])
+                if p.exists() and check_dir not in p.parents:
+                    p.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    return {"status": "success", "campaign_id": campaign_id, "check_id": check_id}
 
 
 def _mask_api_key(api_key: str) -> str:

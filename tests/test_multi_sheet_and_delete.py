@@ -243,3 +243,63 @@ async def test_multi_sheet_run_full_audit(tmp_path, monkeypatch):
     assert (out_dir / "36968867" / "checks" / "1" / "report_campaign36968867_check1.json").exists()
     assert (out_dir / "36796573" / "checks" / "1" / "summary_campaign36796573_check1.md").exists()
     assert (out_dir / "36968867" / "checks" / "1" / "summary_campaign36968867_check1.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_run_full_audit_uses_check_start_time_and_series_counts(tmp_path, monkeypatch):
+    """check_date must reflect check start time and campaign_start must include series_counts."""
+    import asyncio
+    import json
+    from datetime import datetime, timezone
+    import audit_service
+    from models import Creative
+
+    excel_file = Path(__file__).parent / "sample_media_plan.xlsx"
+    assert excel_file.exists()
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(audit_service, "OUTPUT_DIR", out_dir)
+
+    test_db = tmp_path / "test_start_time.db"
+    orig_get_conn = database.get_connection
+    monkeypatch.setattr(database, "get_connection", lambda db_path=None: orig_get_conn(test_db))
+
+    timestamps = {}
+
+    async def slow_audit_single_placement(**kwargs):
+        await asyncio.sleep(0.15)
+        timestamps["after_sleep"] = datetime.now(timezone.utc)
+        creative = Creative(
+            creative_id="c_1001",
+            screenshot_path="",
+            ocr_text="Ford Ranger",
+            landing_url="https://www.ford.com.vn/test",
+            cta_intent="RAQ",
+            ad_safe_ok=True,
+        )
+        return [creative], None
+
+    monkeypatch.setattr(audit_service, "audit_single_placement", slow_audit_single_placement)
+
+    events = []
+    before_start = datetime.now(timezone.utc)
+    await audit_service.run_full_audit(
+        excel_path=excel_file,
+        concurrency=1,
+        on_event=lambda name, data: events.append((name, data)),
+    )
+
+    camp_start_events = [d for n, d in events if n == "campaign_start"]
+    assert len(camp_start_events) == 1
+    assert "series_counts" in camp_start_events[0]
+    assert sum(camp_start_events[0]["series_counts"].values()) == camp_start_events[0]["total_placements"]
+
+    report_path = out_dir / "36796573" / "checks" / "1" / "report_campaign36796573_check1.json"
+    report_data = json.loads(report_path.read_text(encoding="utf-8"))
+    recorded_dt = datetime.fromisoformat(report_data["check_date"])
+    assert before_start <= recorded_dt < timestamps["after_sleep"]
+
+    db_checks = database.get_campaign_checks(36796573, db_path=test_db)
+    assert len(db_checks) == 1
+    assert db_checks[0]["check_date"] == report_data["check_date"]

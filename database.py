@@ -181,6 +181,17 @@ def get_campaign_record(campaign_id: int, db_path: Path | str = DB_FILE) -> Opti
     return dict(row) if row else None
 
 
+def delete_check(campaign_id: int, check_ref: int, db_path: Optional[Path | str] = None) -> Optional[dict[str, Any]]:
+    target = get_check(campaign_id, check_ref, db_path=db_path)
+    if not target:
+        return None
+    conn = get_connection(db_path)
+    with conn:
+        conn.execute("DELETE FROM checks WHERE check_id = ?;", (target["check_id"],))
+    conn.close()
+    return target
+
+
 def delete_campaign(campaign_id: int, db_path: Path | str = DB_FILE) -> bool:
     conn = get_connection(db_path)
     with conn:
@@ -276,7 +287,7 @@ def get_campaign_checks(campaign_id: int, db_path: Path | str = DB_FILE) -> list
     return [dict(r) for r in rows]
 
 
-def get_check(campaign_id: int, check_ref: int, db_path: Path | str = DB_FILE) -> Optional[dict[str, Any]]:
+def get_check(campaign_id: int, check_ref: int, db_path: Optional[Path | str] = None) -> Optional[dict[str, Any]]:
     conn = get_connection(db_path)
     row = conn.execute("""
         SELECT check_id, COALESCE(check_num, check_id) AS check_num, campaign_id, check_date, check_scope, check_result, report_path, summary_path
