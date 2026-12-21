@@ -61,12 +61,6 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
             FOREIGN KEY (check_id) REFERENCES checks(check_id) ON DELETE SET NULL
         );
 
-        CREATE TABLE IF NOT EXISTS known_devices (
-            device_id   TEXT PRIMARY KEY,
-            first_seen  TEXT NOT NULL,
-            last_seen   TEXT NOT NULL
-        );
-
         CREATE TABLE IF NOT EXISTS job_runs (
             job_id               TEXT    PRIMARY KEY,
             job_type             TEXT    NOT NULL CHECK (job_type IN ('EXCEL', 'SINGLE_TAG')),
@@ -310,35 +304,6 @@ def get_campaign_history(campaign_id: int, db_path: Path | str = DB_FILE) -> lis
     """, (campaign_id,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
-
-
-def is_known_device(device_id: str, db_path: Optional[Path | str] = None) -> bool:
-    """Return True if the given device_id has already been registered."""
-    cleaned = (device_id or "").strip()
-    if not cleaned:
-        return False
-    conn = get_connection(db_path or DB_FILE)
-    row = conn.execute(
-        "SELECT 1 FROM known_devices WHERE device_id = ?;",
-        (cleaned,),
-    ).fetchone()
-    conn.close()
-    return row is not None
-
-
-def register_device(device_id: str, db_path: Optional[Path | str] = None) -> None:
-    """Record or update a device_id in known_devices."""
-    cleaned = (device_id or "").strip()
-    if not cleaned:
-        return
-    conn = get_connection(db_path or DB_FILE)
-    with conn:
-        conn.execute("""
-            INSERT INTO known_devices (device_id, first_seen, last_seen)
-            VALUES (?, datetime('now'), datetime('now'))
-            ON CONFLICT(device_id) DO UPDATE SET last_seen = datetime('now');
-        """, (cleaned,))
-    conn.close()
 
 
 # ──────────────────────────────────────────────
@@ -800,3 +765,268 @@ def get_job_results(job_id: str, db_path: Optional[Path | str] = None) -> list[d
             parsed = {}
         results.append(parsed)
     return results
+
+
+# ──────────────────────────────────────────────
+#  Bulk Storage Cleanup Helpers
+# ──────────────────────────────────────────────
+
+def get_active_job_ids(db_path: Optional[Path | str] = None) -> list[str]:
+    """Returns job_ids currently in an active status."""
+    conn = get_connection(db_path)
+    rows = conn.execute(
+        "SELECT job_id FROM job_runs WHERE status IN ('RUNNING', 'CANCEL_REQUESTED', 'CANCELLING');"
+    ).fetchall()
+    conn.close()
+    return [row["job_id"] for row in rows]
+
+
+def get_active_jobs(db_path: Optional[Path | str] = None) -> list[dict[str, Any]]:
+    """Returns full rows for jobs currently in an active status."""
+    conn = get_connection(db_path)
+    rows = conn.execute(
+        "SELECT * FROM job_runs WHERE status IN ('RUNNING', 'CANCEL_REQUESTED', 'CANCELLING');"
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def get_checks_older_than(
+    cutoff: datetime,
+    db_path: Optional[Path | str] = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """
+    Returns (matching_checks, skipped_invalid_dates) where check_date < cutoff.
+    """
+    if cutoff.tzinfo is None:
+        cutoff = cutoff.replace(tzinfo=timezone.utc)
+    conn = get_connection(db_path)
+    rows = conn.execute(
+        """
+        SELECT check_id, campaign_id, COALESCE(check_num, check_id) AS check_num,
+               check_date, check_scope, check_result, report_path, summary_path
+        FROM checks;
+        """
+    ).fetchall()
+    conn.close()
+
+    older: list[dict[str, Any]] = []
+    skipped = 0
+    for row in rows:
+        dt = _parse_iso(row["check_date"])
+        if dt is None:
+            skipped += 1
+            continue
+        if dt < cutoff:
+            older.append(dict(row))
+    return older, skipped
+
+
+def get_empty_campaign_ids_after_deleting_checks(
+    check_ids: list[int],
+    db_path: Optional[Path | str] = None,
+) -> list[int]:
+    """Returns campaign_ids that would have 0 checks left after deleting check_ids."""
+    conn = get_connection(db_path)
+    rows = conn.execute("SELECT campaign_id FROM campaigns;").fetchall()
+    check_rows = conn.execute("SELECT check_id, campaign_id FROM checks;").fetchall()
+    conn.close()
+
+    remove_set = set(check_ids)
+    remaining_counts: dict[int, int] = {int(r["campaign_id"]): 0 for r in rows}
+    for cr in check_rows:
+        cid = int(cr["campaign_id"])
+        if int(cr["check_id"]) not in remove_set:
+            remaining_counts[cid] = remaining_counts.get(cid, 0) + 1
+    return sorted(cid for cid, count in remaining_counts.items() if count == 0)
+
+
+def get_checks_beyond_recent_limit(
+    keep_per_campaign: int = 2,
+    db_path: Optional[Path | str] = None,
+) -> list[dict[str, Any]]:
+    """
+    Groups checks by campaign_id, sorts by (parsed_check_date, check_id) descending,
+    and returns rows beyond index keep_per_campaign.
+    """
+    if keep_per_campaign < 0:
+        keep_per_campaign = 0
+    conn = get_connection(db_path)
+    rows = conn.execute(
+        """
+        SELECT check_id, campaign_id, COALESCE(check_num, check_id) AS check_num,
+               check_date, check_scope, check_result, report_path, summary_path
+        FROM checks;
+        """
+    ).fetchall()
+    conn.close()
+
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        item = dict(row)
+        grouped.setdefault(int(item["campaign_id"]), []).append(item)
+
+    to_delete: list[dict[str, Any]] = []
+    min_dt = datetime.min.replace(tzinfo=timezone.utc)
+    for items in grouped.values():
+        items.sort(
+            key=lambda r: (_parse_iso(r.get("check_date")) or min_dt, int(r["check_id"])),
+            reverse=True,
+        )
+        to_delete.extend(items[keep_per_campaign:])
+    return to_delete
+
+
+def delete_checks_by_ids(
+    check_ids: list[int],
+    delete_empty_campaigns: bool = False,
+    db_path: Optional[Path | str] = None,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """
+    Deletes specified check_ids in a single transaction.
+    If delete_empty_campaigns=True, also deletes any campaigns left with 0 checks.
+    Returns (deleted_checks, deleted_campaign_ids).
+    """
+    conn = get_connection(db_path)
+    deleted_checks: list[dict[str, Any]] = []
+    deleted_campaign_ids: list[int] = []
+    with conn:
+        if check_ids:
+            placeholders = ",".join("?" for _ in check_ids)
+            rows = conn.execute(
+                f"""
+                SELECT check_id, campaign_id, COALESCE(check_num, check_id) AS check_num,
+                       check_date, check_scope, check_result, report_path, summary_path
+                FROM checks
+                WHERE check_id IN ({placeholders});
+                """,
+                tuple(check_ids),
+            ).fetchall()
+            deleted_checks = [dict(r) for r in rows]
+            conn.execute(
+                f"DELETE FROM checks WHERE check_id IN ({placeholders});",
+                tuple(check_ids),
+            )
+        if delete_empty_campaigns:
+            empty_rows = conn.execute(
+                """
+                SELECT c.campaign_id
+                FROM campaigns c
+                LEFT JOIN checks ch ON c.campaign_id = ch.campaign_id
+                GROUP BY c.campaign_id
+                HAVING COUNT(ch.check_id) = 0;
+                """
+            ).fetchall()
+            deleted_campaign_ids = [int(r["campaign_id"]) for r in empty_rows]
+            if deleted_campaign_ids:
+                c_placeholders = ",".join("?" for _ in deleted_campaign_ids)
+                conn.execute(
+                    f"DELETE FROM campaigns WHERE campaign_id IN ({c_placeholders});",
+                    tuple(deleted_campaign_ids),
+                )
+    conn.close()
+    return deleted_checks, deleted_campaign_ids
+
+
+def delete_non_active_jobs(
+    older_than: Optional[datetime] = None,
+    db_path: Optional[Path | str] = None,
+) -> int:
+    """Deletes non-active job_runs (plus cascaded job_results/job_events)."""
+    if older_than is not None and older_than.tzinfo is None:
+        older_than = older_than.replace(tzinfo=timezone.utc)
+    conn = get_connection(db_path)
+    rows = conn.execute(
+        "SELECT job_id, created_at FROM job_runs WHERE status NOT IN ('RUNNING', 'CANCEL_REQUESTED', 'CANCELLING');"
+    ).fetchall()
+    target_ids: list[str] = []
+    for row in rows:
+        if older_than is None:
+            target_ids.append(row["job_id"])
+        else:
+            dt = _parse_iso(row["created_at"])
+            if dt is not None and dt < older_than:
+                target_ids.append(row["job_id"])
+    deleted = 0
+    with conn:
+        if target_ids:
+            placeholders = ",".join("?" for _ in target_ids)
+            cursor = conn.execute(
+                f"DELETE FROM job_runs WHERE job_id IN ({placeholders});",
+                tuple(target_ids),
+            )
+            deleted = cursor.rowcount
+    conn.close()
+    return deleted
+
+
+def delete_all_stored_data(
+    exclude_job_ids: Optional[list[str]] = None,
+    exclude_campaign_ids: Optional[list[int]] = None,
+    db_path: Optional[Path | str] = None,
+    vacuum: bool = True,
+) -> dict[str, int]:
+    """
+    Clears job_events, job_results, job_runs, history, checks, and campaigns
+    in a single transaction (preserving rows belonging to exclude_job_ids /
+    exclude_campaign_ids when provided). Returns row counts deleted per table.
+    """
+    conn = get_connection(db_path)
+    counts: dict[str, int] = {}
+    excl_jobs = [j for j in (exclude_job_ids or []) if j]
+    excl_camps = [int(c) for c in (exclude_campaign_ids or [])]
+
+    with conn:
+        if excl_jobs:
+            jp = ",".join("?" for _ in excl_jobs)
+            counts["job_events"] = conn.execute(
+                f"DELETE FROM job_events WHERE job_id NOT IN ({jp});", tuple(excl_jobs)
+            ).rowcount
+            counts["job_results"] = conn.execute(
+                f"DELETE FROM job_results WHERE job_id NOT IN ({jp});", tuple(excl_jobs)
+            ).rowcount
+            counts["job_runs"] = conn.execute(
+                f"DELETE FROM job_runs WHERE job_id NOT IN ({jp});", tuple(excl_jobs)
+            ).rowcount
+        else:
+            counts["job_events"] = conn.execute("DELETE FROM job_events;").rowcount
+            counts["job_results"] = conn.execute("DELETE FROM job_results;").rowcount
+            counts["job_runs"] = conn.execute("DELETE FROM job_runs;").rowcount
+
+        if excl_camps:
+            cp = ",".join("?" for _ in excl_camps)
+            counts["history"] = conn.execute(
+                f"DELETE FROM history WHERE campaign_id NOT IN ({cp});", tuple(excl_camps)
+            ).rowcount
+            counts["checks"] = conn.execute(
+                f"DELETE FROM checks WHERE campaign_id NOT IN ({cp});", tuple(excl_camps)
+            ).rowcount
+            counts["campaigns"] = conn.execute(
+                f"DELETE FROM campaigns WHERE campaign_id NOT IN ({cp});", tuple(excl_camps)
+            ).rowcount
+        else:
+            counts["history"] = conn.execute("DELETE FROM history;").rowcount
+            counts["checks"] = conn.execute("DELETE FROM checks;").rowcount
+            counts["campaigns"] = conn.execute("DELETE FROM campaigns;").rowcount
+
+    if vacuum:
+        try:
+            conn.execute("VACUUM;")
+        except Exception:
+            pass
+    conn.close()
+    return counts
+
+
+def get_storage_counts(db_path: Optional[Path | str] = None) -> dict[str, int]:
+    """Returns total counts of campaigns, checks, and jobs."""
+    conn = get_connection(db_path)
+    total_campaigns = int(conn.execute("SELECT COUNT(*) AS c FROM campaigns;").fetchone()["c"])
+    total_checks = int(conn.execute("SELECT COUNT(*) AS c FROM checks;").fetchone()["c"])
+    total_jobs = int(conn.execute("SELECT COUNT(*) AS c FROM job_runs;").fetchone()["c"])
+    conn.close()
+    return {
+        "total_campaigns": total_campaigns,
+        "total_checks": total_checks,
+        "total_jobs": total_jobs,
+    }

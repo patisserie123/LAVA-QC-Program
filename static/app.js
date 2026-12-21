@@ -9,7 +9,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const stagedFileName = document.getElementById('staged-file-name');
   const stagedSummary = document.getElementById('staged-summary');
   const btnStartAudit = document.getElementById('btn-start-audit');
+  const btnEditCheck = document.getElementById('btn-edit-check');
   const btnCancelStaged = document.getElementById('btn-cancel-staged');
+  const editCheckModal = document.getElementById('edit-check-modal');
+  const btnCloseEditCheckModal = document.getElementById('btn-close-edit-check-modal');
+  const btnCancelEditCheck = document.getElementById('btn-cancel-edit-check');
+  const btnApplyEditCheck = document.getElementById('btn-apply-edit-check');
+  const editCheckSelectAllCheckbox = document.getElementById('edit-check-select-all-checkbox');
+  const editCheckWorksheetList = document.getElementById('edit-check-worksheet-list');
+  const editCheckCountLabel = document.getElementById('edit-check-count-label');
   const btnIncConcurrency = document.getElementById('btn-inc-concurrency');
   const btnDecConcurrency = document.getElementById('btn-dec-concurrency');
   const concurrencyVal = document.getElementById('concurrency-val');
@@ -139,20 +147,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const newGeminiKeyInput = document.getElementById('new-gemini-key-input');
   const btnToggleNewKeyVis = document.getElementById('btn-toggle-new-key-vis');
   const geminiKeyModalStatus = document.getElementById('gemini-key-modal-status');
-  let pendingFirstOpenAck = false;
-
-  function getOrCreateDeviceId() {
-    let deviceId = localStorage.getItem('qc_device_id');
-    if (!deviceId) {
-      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-        deviceId = window.crypto.randomUUID();
-      } else {
-        deviceId = 'dev-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-      }
-      localStorage.setItem('qc_device_id', deviceId);
-    }
-    return deviceId;
-  }
 
   function wireVisibilityToggle(btn, input) {
     if (!btn || !input) return;
@@ -169,6 +163,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // State
   let stagedPath = null;
+  let stagedUploadData = null;
+  let availableWorksheets = [];
+  let selectedWorksheets = [];
   let concurrency = 8;
   let currentSummaryMd = '';
   let currentSummaryFilename = 'summary.md';
@@ -441,6 +438,118 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  function updateStagedSummaryText() {
+    if (!stagedSummary || !stagedUploadData) return;
+    const totalWs = availableWorksheets.length;
+    const selectedWs = selectedWorksheets.length;
+    const selectedSet = new Set(selectedWorksheets);
+
+    const allPlacements = Array.isArray(stagedUploadData.placements) ? stagedUploadData.placements : [];
+    const selectedPlacements = allPlacements.filter((p) => selectedSet.has(p.sheet_name));
+    const allCampaigns = Array.isArray(stagedUploadData.campaigns) ? stagedUploadData.campaigns : [];
+    const selectedCampaigns = allCampaigns.filter(
+      (c) => Array.isArray(c.sheets) && c.sheets.some((s) => selectedSet.has(s))
+    );
+
+    const pCount = selectedPlacements.length;
+    const cCount = selectedCampaigns.length;
+    const pLabel = pCount === 1 ? 'placement' : 'placements';
+    const cLabel = cCount === 1 ? 'campaign' : 'campaigns';
+
+    if (totalWs > 1) {
+      if (cCount > 0) {
+        stagedSummary.textContent = `(${selectedWs} of ${totalWs} worksheets selected · ${pCount} ${pLabel} in ${cCount} ${cLabel})`;
+      } else if (pCount > 0) {
+        stagedSummary.textContent = `(${selectedWs} of ${totalWs} worksheets selected · ${pCount} ${pLabel})`;
+      } else {
+        stagedSummary.textContent = `(${selectedWs} of ${totalWs} worksheets selected)`;
+      }
+    } else if (stagedUploadData.total_placements > 0) {
+      stagedSummary.textContent = `(${stagedUploadData.total_placements} ${stagedUploadData.total_placements === 1 ? 'placement' : 'placements'}, Campaign ${stagedUploadData.campaign_id}: ${stagedUploadData.campaign_name})`;
+    } else {
+      stagedSummary.textContent = `(1 worksheet ready to validate)`;
+    }
+  }
+
+  function updateEditCheckModalControls() {
+    if (!editCheckWorksheetList) return;
+    const boxes = Array.from(editCheckWorksheetList.querySelectorAll('input[type="checkbox"]'));
+    const checkedCount = boxes.filter((b) => b.checked).length;
+    if (editCheckCountLabel) {
+      editCheckCountLabel.textContent = `${checkedCount} of ${boxes.length} worksheets selected`;
+    }
+    if (editCheckSelectAllCheckbox) {
+      editCheckSelectAllCheckbox.checked = boxes.length > 0 && checkedCount === boxes.length;
+      editCheckSelectAllCheckbox.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+    }
+    if (btnApplyEditCheck) {
+      btnApplyEditCheck.disabled = checkedCount === 0;
+    }
+  }
+
+  function openEditCheckModal() {
+    if (!editCheckModal || !editCheckWorksheetList) return;
+    editCheckWorksheetList.innerHTML = '';
+    const selectedSet = new Set(selectedWorksheets);
+    availableWorksheets.forEach((wsName, idx) => {
+      const label = document.createElement('label');
+      label.className = 'edit-check-worksheet-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = wsName;
+      cb.checked = selectedSet.has(wsName);
+      cb.id = `edit-check-ws-${idx}`;
+      cb.addEventListener('change', updateEditCheckModalControls);
+      const span = document.createElement('span');
+      span.textContent = wsName;
+      label.appendChild(cb);
+      label.appendChild(span);
+      editCheckWorksheetList.appendChild(label);
+    });
+    updateEditCheckModalControls();
+    editCheckModal.style.display = 'flex';
+  }
+
+  function closeEditCheckModal() {
+    if (editCheckModal) editCheckModal.style.display = 'none';
+  }
+
+  if (btnEditCheck) {
+    btnEditCheck.addEventListener('click', openEditCheckModal);
+  }
+  if (btnCloseEditCheckModal) {
+    btnCloseEditCheckModal.addEventListener('click', closeEditCheckModal);
+  }
+  if (btnCancelEditCheck) {
+    btnCancelEditCheck.addEventListener('click', closeEditCheckModal);
+  }
+  if (editCheckModal) {
+    editCheckModal.addEventListener('click', (e) => {
+      if (e.target === editCheckModal) closeEditCheckModal();
+    });
+  }
+  if (editCheckSelectAllCheckbox) {
+    editCheckSelectAllCheckbox.addEventListener('change', () => {
+      if (!editCheckWorksheetList) return;
+      const checked = editCheckSelectAllCheckbox.checked;
+      editCheckWorksheetList.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = checked;
+      });
+      updateEditCheckModalControls();
+    });
+  }
+  if (btnApplyEditCheck) {
+    btnApplyEditCheck.addEventListener('click', () => {
+      if (!editCheckWorksheetList) return;
+      const next = Array.from(editCheckWorksheetList.querySelectorAll('input[type="checkbox"]:checked'))
+        .map((cb) => cb.value);
+      if (next.length === 0) return;
+      selectedWorksheets = next;
+      updateStagedSummaryText();
+      closeEditCheckModal();
+    });
+  }
+
   async function handleFileUpload(file) {
     const formData = new FormData();
     formData.append('file', file);
@@ -459,13 +568,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const data = await res.json();
       stagedPath = data.staged_path;
+      stagedUploadData = data;
+      availableWorksheets = Array.isArray(data.worksheets) ? data.worksheets : [];
+      selectedWorksheets = [...availableWorksheets];
       stagedFileName.textContent = data.filename;
-      if (data.total_campaigns > 1) {
-        const sheetsDesc = data.worksheets && data.worksheets.length > 0 ? ` across ${data.worksheets.length} worksheets (${data.worksheets.join(', ')})` : '';
-        stagedSummary.textContent = `(${data.total_placements} placements in ${data.total_campaigns} campaigns${sheetsDesc})`;
-      } else {
-        stagedSummary.textContent = `(${data.total_placements} placements, Campaign ${data.campaign_id}: ${data.campaign_name})`;
+      if (btnEditCheck) {
+        btnEditCheck.style.display = availableWorksheets.length > 1 ? '' : 'none';
       }
+      updateStagedSummaryText();
 
       stagedCard.style.display = 'flex';
       dropzone.style.display = 'none';
@@ -521,6 +631,9 @@ document.addEventListener('DOMContentLoaded', () => {
     formData.append('staged_path', stagedPath);
     formData.append('concurrency', concurrency);
     formData.append('ocr_backend', ocrBackendSelect.value);
+    if (availableWorksheets.length > 1) {
+      formData.append('selected_sheets', JSON.stringify(selectedWorksheets));
+    }
 
     try {
       const res = await fetch('/api/audit', {
@@ -560,6 +673,11 @@ document.addEventListener('DOMContentLoaded', () => {
   if (btnCancelStaged) {
     btnCancelStaged.addEventListener('click', () => {
       stagedPath = null;
+      stagedUploadData = null;
+      availableWorksheets = [];
+      selectedWorksheets = [];
+      if (btnEditCheck) btnEditCheck.style.display = 'none';
+      closeEditCheckModal();
       if (fileInput) fileInput.value = '';
       stagedCard.style.display = 'none';
       dropzone.style.display = '';
@@ -644,10 +762,10 @@ document.addEventListener('DOMContentLoaded', () => {
         'Why this occurred: Gemini Vision was selected for OCR, but no valid Gemini API key is configured. Without an API key, Gemini Vision cannot extract banner text to verify CTA compliance. You can enter a Gemini API key below, or click Ignore to continue.';
     } else if (errCode === 'transient_unavailable') {
       ocrErrorExplanation.textContent =
-        'Why this occurred: Gemini Vision is temporarily overloaded or unavailable. Try again shortly, or switch the OCR engine to Apple Vision or EasyOCR.';
+        'Why this occurred: Gemini Vision is temporarily overloaded or unavailable. Try again shortly, or switch the OCR engine to Apple Vision.';
     } else if (errCode === 'quota_exceeded') {
       ocrErrorExplanation.textContent =
-        'Why this occurred: Gemini Vision API quota or rate limit was exceeded. Check your Google AI quota or switch the OCR engine to Apple Vision or EasyOCR.';
+        'Why this occurred: Gemini Vision API quota or rate limit was exceeded. Check your Google AI quota or switch the OCR engine to Apple Vision.';
     } else if (errCode === 'permission_denied') {
       ocrErrorExplanation.textContent =
         'Why this occurred: The configured Gemini API credentials do not have permission to access the requested model or API. Check your project permissions or switch OCR engines.';
@@ -689,21 +807,16 @@ document.addEventListener('DOMContentLoaded', () => {
   if (btnCloseOcrModal) btnCloseOcrModal.addEventListener('click', closeOcrErrorModal);
 
   wireVisibilityToggle(btnToggleOcrKeyVis, ocrGeminiKeyInput);
-  wireVisibilityToggle(btnToggleCurrentKeyVis, currentGeminiKeyDisplay);
   wireVisibilityToggle(btnToggleNewKeyVis, newGeminiKeyInput);
 
-  function populateGeminiKeyModal(data, isFirstOpen) {
-    const hasKey = Boolean(data && data.configured && data.api_key);
+  function populateGeminiKeyModal(data, isMissingKey) {
+    const configured = Boolean(data && data.configured);
+    const maskedKey = (data && data.masked_key) || '';
     if (currentGeminiKeyDisplay) {
-      currentGeminiKeyDisplay.value = hasKey ? data.api_key : '';
-      currentGeminiKeyDisplay.type = hasKey ? 'password' : 'text';
-    }
-    if (btnToggleCurrentKeyVis) {
-      btnToggleCurrentKeyVis.textContent = 'Show';
-      btnToggleCurrentKeyVis.disabled = !hasKey;
+      currentGeminiKeyDisplay.value = configured ? (maskedKey || 'Configured') : 'Not configured';
     }
     if (btnDeleteGeminiKey) {
-      btnDeleteGeminiKey.disabled = !hasKey;
+      btnDeleteGeminiKey.disabled = !configured;
     }
     if (newGeminiKeyInput) {
       newGeminiKeyInput.value = '';
@@ -716,47 +829,32 @@ document.addEventListener('DOMContentLoaded', () => {
       geminiKeyModalStatus.style.display = 'none';
     }
     if (geminiKeyFirstOpenBanner) {
-      geminiKeyFirstOpenBanner.style.display = isFirstOpen ? 'block' : 'none';
+      geminiKeyFirstOpenBanner.style.display = isMissingKey ? 'block' : 'none';
     }
     if (btnCancelGeminiKeyModal) {
-      btnCancelGeminiKeyModal.textContent = (isFirstOpen && hasKey) ? 'Keep Current' : 'Close';
+      btnCancelGeminiKeyModal.textContent = 'Close';
     }
-    pendingFirstOpenAck = Boolean(isFirstOpen);
     if (geminiApiKeyModal) {
       geminiApiKeyModal.style.display = 'flex';
     }
   }
 
-  async function openGeminiKeyModal({ isFirstOpen = false, prefetchedData = null } = {}) {
+  async function openGeminiKeyModal({ isMissingKey = false, prefetchedData = null } = {}) {
     try {
-      const data = prefetchedData || await fetch(
-        `/api/config/gemini-key?device_id=${encodeURIComponent(getOrCreateDeviceId())}`
-      ).then((r) => r.json());
-      populateGeminiKeyModal(data, isFirstOpen);
+      const data = prefetchedData || await fetch('/api/config/gemini-key').then((r) => r.json());
+      populateGeminiKeyModal(data, isMissingKey);
     } catch (err) {
       console.error('Failed to load Gemini API key status:', err);
-      populateGeminiKeyModal({ configured: false, api_key: '' }, isFirstOpen);
+      populateGeminiKeyModal({ configured: false, masked_key: '' }, isMissingKey);
     }
   }
 
-  async function closeGeminiKeyModal() {
+  function closeGeminiKeyModal() {
     if (geminiApiKeyModal) geminiApiKeyModal.style.display = 'none';
-    if (pendingFirstOpenAck) {
-      pendingFirstOpenAck = false;
-      try {
-        await fetch('/api/config/device-ack', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ device_id: getOrCreateDeviceId() }),
-        });
-      } catch (err) {
-        console.error('Failed to acknowledge device:', err);
-      }
-    }
   }
 
   if (btnGeminiApiKey) {
-    btnGeminiApiKey.addEventListener('click', () => openGeminiKeyModal({ isFirstOpen: false }));
+    btnGeminiApiKey.addEventListener('click', () => openGeminiKeyModal({ isMissingKey: false }));
   }
   if (btnCloseGeminiKeyModal) btnCloseGeminiKeyModal.addEventListener('click', closeGeminiKeyModal);
   if (btnCancelGeminiKeyModal) btnCancelGeminiKeyModal.addEventListener('click', closeGeminiKeyModal);
@@ -777,20 +875,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const res = await fetch('/api/config/gemini-key', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ api_key: key, device_id: getOrCreateDeviceId() }),
+          body: JSON.stringify({ api_key: key }),
         });
         if (!res.ok) {
           const err = await res.json();
           throw new Error(err.detail || 'Failed to save API key');
         }
-        pendingFirstOpenAck = false;
         if (currentGeminiKeyDisplay) {
-          currentGeminiKeyDisplay.value = key;
-          currentGeminiKeyDisplay.type = 'password';
-        }
-        if (btnToggleCurrentKeyVis) {
-          btnToggleCurrentKeyVis.textContent = 'Show';
-          btnToggleCurrentKeyVis.disabled = false;
+          currentGeminiKeyDisplay.value = 'Configured';
         }
         if (btnDeleteGeminiKey) {
           btnDeleteGeminiKey.disabled = false;
@@ -824,12 +916,7 @@ document.addEventListener('DOMContentLoaded', () => {
           throw new Error(err.detail || 'Failed to delete API key');
         }
         if (currentGeminiKeyDisplay) {
-          currentGeminiKeyDisplay.value = '';
-          currentGeminiKeyDisplay.type = 'text';
-        }
-        if (btnToggleCurrentKeyVis) {
-          btnToggleCurrentKeyVis.textContent = 'Show';
-          btnToggleCurrentKeyVis.disabled = true;
+          currentGeminiKeyDisplay.value = 'Not configured';
         }
         if (geminiKeyModalStatus) {
           geminiKeyModalStatus.textContent = 'API key deleted.';
@@ -851,14 +938,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function checkDeviceGeminiKeyOnOpen() {
     try {
-      const res = await fetch(`/api/config/gemini-key?device_id=${encodeURIComponent(getOrCreateDeviceId())}`);
+      const res = await fetch('/api/config/gemini-key');
       if (!res.ok) return;
       const data = await res.json();
-      if (data.needs_prompt) {
-        await openGeminiKeyModal({ isFirstOpen: true, prefetchedData: data });
+      if (!data.configured) {
+        await openGeminiKeyModal({ isMissingKey: true, prefetchedData: data });
       }
     } catch (err) {
-      console.error('Device Gemini key check failed:', err);
+      console.error('Gemini key check failed:', err);
     }
   }
 
@@ -1877,6 +1964,174 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) {
       console.error('Failed to restore current job:', err);
     }
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // STORAGE CLEANUP MODAL
+  // ─────────────────────────────────────────────────────────────
+  const btnStorageCleanup = document.getElementById('btn-storage-cleanup');
+  const storageModal = document.getElementById('storage-cleanup-modal');
+  const btnCloseStorageModal = document.getElementById('btn-close-storage-modal');
+  const btnDismissStorageModal = document.getElementById('btn-dismiss-storage-modal');
+  const storagePreviewSummary = document.getElementById('storage-preview-summary');
+  const cleanup60dPreview = document.getElementById('cleanup-60d-preview');
+  const cleanupKeep2Preview = document.getElementById('cleanup-keep2-preview');
+  const cleanupAllPreview = document.getElementById('cleanup-all-preview');
+  const btnCleanup60d = document.getElementById('btn-cleanup-60d');
+  const btnCleanupKeep2 = document.getElementById('btn-cleanup-keep2');
+  const btnCleanupAll = document.getElementById('btn-cleanup-all');
+  const cleanupConfirmDivider = document.getElementById('cleanup-confirm-divider');
+  const cleanupConfirmBox = document.getElementById('cleanup-confirm-box');
+  const cleanupConfirmText = document.getElementById('cleanup-confirm-text');
+  const btnCleanupCancelConfirm = document.getElementById('btn-cleanup-cancel-confirm');
+  const btnCleanupExecuteConfirm = document.getElementById('btn-cleanup-execute-confirm');
+  const cleanupActiveJobBox = document.getElementById('cleanup-active-job-box');
+  const btnCleanupAbortActive = document.getElementById('btn-cleanup-abort-active');
+  const btnCleanupExcludeActive = document.getElementById('btn-cleanup-exclude-active');
+  const cleanupStatusMsg = document.getElementById('cleanup-status-msg');
+
+  let pendingCleanupMode = null;
+  let lastCleanupPreview = null;
+
+  function resetCleanupPrompts() {
+    pendingCleanupMode = null;
+    if (cleanupConfirmDivider) cleanupConfirmDivider.style.display = 'none';
+    if (cleanupConfirmBox) cleanupConfirmBox.style.display = 'none';
+    if (cleanupActiveJobBox) cleanupActiveJobBox.style.display = 'none';
+  }
+
+  function showCleanupStatus(message, isError = false) {
+    if (!cleanupStatusMsg) return;
+    cleanupStatusMsg.textContent = message;
+    cleanupStatusMsg.style.color = isError ? 'var(--fail, #ef4444)' : 'var(--pass, #10b981)';
+    cleanupStatusMsg.style.display = 'block';
+  }
+
+  async function loadStoragePreview() {
+    if (!storagePreviewSummary) return;
+    storagePreviewSummary.textContent = 'Loading storage preview...';
+    try {
+      const res = await fetch('/api/storage/cleanup-preview');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      lastCleanupPreview = data;
+      storagePreviewSummary.textContent = `Stored: ${data.total_campaigns} campaigns, ${data.total_checks} checks, ${data.total_jobs} jobs` +
+        (data.active_job_ids && data.active_job_ids.length ? ` (${data.active_job_ids.length} active job running)` : '');
+      cleanup60dPreview.textContent = `Will delete ${data.older_than_60_days_checks} checks and ${data.older_than_60_days_empty_campaigns} empty campaigns.`;
+      cleanupKeep2Preview.textContent = `Will delete ${data.beyond_recent_2_checks} older checks (keeping latest 2 per campaign).`;
+      cleanupAllPreview.textContent = `Will delete ${data.total_campaigns} campaigns, ${data.total_checks} checks, ${data.total_jobs} jobs, and output files.`;
+    } catch (err) {
+      storagePreviewSummary.textContent = `Failed to load storage preview: ${err.message}`;
+    }
+  }
+
+  function closeStorageModal() {
+    if (storageModal) storageModal.style.display = 'none';
+    resetCleanupPrompts();
+    if (cleanupStatusMsg) cleanupStatusMsg.style.display = 'none';
+  }
+
+  if (btnStorageCleanup && storageModal) {
+    btnStorageCleanup.addEventListener('click', () => {
+      resetCleanupPrompts();
+      if (cleanupStatusMsg) cleanupStatusMsg.style.display = 'none';
+      storageModal.style.display = 'flex';
+      loadStoragePreview();
+    });
+  }
+  if (btnCloseStorageModal) btnCloseStorageModal.addEventListener('click', closeStorageModal);
+  if (btnDismissStorageModal) btnDismissStorageModal.addEventListener('click', closeStorageModal);
+
+  function promptCleanupConfirm(mode, message) {
+    resetCleanupPrompts();
+    pendingCleanupMode = mode;
+    cleanupConfirmText.textContent = message;
+    if (cleanupConfirmDivider) cleanupConfirmDivider.style.display = 'flex';
+    cleanupConfirmBox.style.display = 'block';
+  }
+
+  if (btnCleanup60d) {
+    btnCleanup60d.addEventListener('click', () => {
+      const p = lastCleanupPreview || {};
+      promptCleanupConfirm(
+        'older_than_60_days',
+        `Delete ${p.older_than_60_days_checks ?? 0} checks older than 60 days and ${p.older_than_60_days_empty_campaigns ?? 0} empty campaigns?`
+      );
+    });
+  }
+  if (btnCleanupKeep2) {
+    btnCleanupKeep2.addEventListener('click', () => {
+      const p = lastCleanupPreview || {};
+      promptCleanupConfirm(
+        'keep_recent_2',
+        `Delete ${p.beyond_recent_2_checks ?? 0} checks and keep only the 2 most recent checks per campaign?`
+      );
+    });
+  }
+  if (btnCleanupAll) {
+    btnCleanupAll.addEventListener('click', () => {
+      const p = lastCleanupPreview || {};
+      if (p.active_job_ids && p.active_job_ids.length > 0) {
+        resetCleanupPrompts();
+        if (cleanupConfirmDivider) cleanupConfirmDivider.style.display = 'flex';
+        cleanupActiveJobBox.style.display = 'block';
+      } else {
+        promptCleanupConfirm(
+          'delete_all',
+          'Warning: This will permanently delete all stored campaigns, checks, history, jobs, and output files.'
+        );
+      }
+    });
+  }
+
+  if (btnCleanupCancelConfirm) btnCleanupCancelConfirm.addEventListener('click', resetCleanupPrompts);
+  if (btnCleanupAbortActive) btnCleanupAbortActive.addEventListener('click', resetCleanupPrompts);
+
+  async function executeStorageCleanup(mode, excludeActiveJob = false) {
+    resetCleanupPrompts();
+    showCleanupStatus('Running cleanup...', false);
+    try {
+      const res = await fetch('/api/storage/cleanup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          dry_run: false,
+          exclude_active_job: excludeActiveJob,
+        }),
+      });
+      const data = await res.json();
+      if (res.status === 409) {
+        if (cleanupConfirmDivider) cleanupConfirmDivider.style.display = 'flex';
+        cleanupActiveJobBox.style.display = 'block';
+        showCleanupStatus(data.detail || 'An active job is running.', true);
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      showCleanupStatus(
+        `Cleanup complete: deleted ${data.deleted_checks ?? 0} checks and ${data.deleted_campaigns ?? 0} campaigns.`,
+        false
+      );
+      await loadStoragePreview();
+      await loadCampaignsTree();
+    } catch (err) {
+      showCleanupStatus(`Cleanup failed: ${err.message}`, true);
+    }
+  }
+
+  if (btnCleanupExecuteConfirm) {
+    btnCleanupExecuteConfirm.addEventListener('click', () => {
+      if (pendingCleanupMode) {
+        executeStorageCleanup(pendingCleanupMode, false);
+      }
+    });
+  }
+  if (btnCleanupExcludeActive) {
+    btnCleanupExcludeActive.addEventListener('click', () => {
+      executeStorageCleanup('delete_all', true);
+    });
   }
 
   // Initial load

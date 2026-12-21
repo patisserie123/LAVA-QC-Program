@@ -850,3 +850,118 @@ body {
   padding: 8px 12px;
   font-size: 0.82rem;
 }
+
+
+/* Storage Cleanup Modal */
+.cleanup-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cleanup-option-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+}
+
+.cleanup-option-danger {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.cleanup-option-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+}
+
+.cleanup-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 0;
+  color: var(--text-muted, #94a3b8);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.cleanup-divider::before,
+.cleanup-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-color);
+}
+
+.cleanup-confirm-box {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+/* Edit Check (Worksheet Selection) Modal */
+.edit-check-modal-card {
+  max-width: 480px;
+}
+
+.edit-check-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.edit-check-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.85rem;
+}
+
+.edit-check-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.edit-check-worksheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.edit-check-worksheet-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  cursor: pointer;
+  font-size: 0.88rem;
+  color: var(--text-main);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.edit-check-worksheet-item:hover {
+  border-color: var(--brand, #3b82f6);
+  background: var(--bg-surface-elevated);
+}

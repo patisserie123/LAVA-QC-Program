@@ -3,7 +3,7 @@ ocr_service.py
 ──────────────
 OCR backend for banner screenshot text extraction.
 Uses macOS Apple Vision (VNRecognizeTextRequest) when available for high-accuracy,
-low-latency Vietnamese + English recognition, with EasyOCR as cross-platform fallback.
+low-latency Vietnamese + English recognition, with Gemini Vision API as multimodal fallback.
 Wraps inference with asyncio offloading, concurrency limiting, and structured result reporting.
 """
 
@@ -22,18 +22,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-import numpy as np
 from PIL import Image
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-_ocr_reader = None
-_ocr_reader_lock = threading.Lock()
 _ocr_semaphore: Optional[asyncio.Semaphore] = None
 _ocr_semaphore_lock = threading.Lock()
 
-OCR_LANGUAGES = ["vi", "en"]
 VISION_LANGUAGES = ["vi-VN", "en-US"]
 OCR_CONFIDENCE_THRESHOLD = 0.5
 OCR_MAX_CONCURRENCY = 1
@@ -93,21 +89,6 @@ def _gemini_available() -> bool:
         return bool(_gemini_api_key())
     except Exception:
         return False
-
-
-def _get_ocr_reader():
-    global _ocr_reader
-    with _ocr_reader_lock:
-        if _ocr_reader is None:
-            try:
-                import certifi
-                os.environ.setdefault("SSL_CERT_FILE", certifi.where())
-            except ImportError:
-                pass
-            import easyocr
-
-            _ocr_reader = easyocr.Reader(OCR_LANGUAGES, gpu=False, verbose=False)
-        return _ocr_reader
 
 
 def _get_semaphore() -> asyncio.Semaphore:
@@ -173,13 +154,6 @@ def _run_apple_vision(img: Image.Image) -> list[tuple[str, float]]:
         if cands:
             out.append((str(cands[0].string()), float(cands[0].confidence())))
     return out
-
-
-def _run_easyocr(img: Image.Image) -> list[tuple[str, float]]:
-    reader = _get_ocr_reader()
-    arr = np.array(img)
-    results = reader.readtext(arr, detail=1, paragraph=False)
-    return [(str(text), float(conf)) for (_, text, conf) in results]
 
 
 class _GeminiRateLimiter:
@@ -708,15 +682,18 @@ def ocr_screenshot_bytes(png_bytes: bytes, backend: str = "auto") -> OCRResult:
             elif _gemini_available():
                 raw_items = _run_gemini_vision(img)
             else:
-                raw_items = _run_easyocr(img)
+                return OCRResult(
+                    texts=[],
+                    success=False,
+                    error="No OCR backend available. Configure a Gemini API key or run on macOS with Apple Vision.",
+                    error_code="no_backend_available",
+                )
         elif selected in ("vision", "apple_vision"):
             if not _vision_available():
                 return OCRResult(texts=[], success=False, error="Apple Vision OCR is not available on this system.")
             raw_items = _run_apple_vision(img)
         elif selected == "gemini":
             raw_items = _run_gemini_vision(img)
-        elif selected == "easyocr":
-            raw_items = _run_easyocr(img)
         else:
             return OCRResult(texts=[], success=False, error=f"Unknown OCR backend: {backend}")
 

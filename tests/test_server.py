@@ -173,48 +173,31 @@ def test_get_gemini_key_and_device_prompt_lifecycle(tmp_path, monkeypatch):
     (tmp_path / ".env").write_text('GEMINI_API_KEY="initial-key-9999"\n', encoding="utf-8")
     monkeypatch.setenv("GEMINI_API_KEY", "initial-key-9999")
 
-    # First open on device-A: should report is_new_device=True and needs_prompt=True
-    res1 = client.get("/api/config/gemini-key", params={"device_id": "device-A"})
+    # GET /api/config/gemini-key returns configured=True, masked_key, needs_prompt=False
+    res1 = client.get("/api/config/gemini-key")
     assert res1.status_code == 200
     d1 = res1.json()
     assert d1["configured"] is True
-    assert d1["api_key"] == "initial-key-9999"
-    assert d1["is_new_device"] is True
-    assert d1["needs_prompt"] is True
+    assert "api_key" not in d1
+    assert d1["masked_key"] == "init••••••••9999"
+    assert d1["needs_prompt"] is False
 
-    # Saving a new key from device-A persists it and registers device-A
+    # Saving a new key persists it to .env
     save_res = client.post(
         "/api/config/gemini-key",
-        json={"api_key": "updated-key-5678", "device_id": "device-A"},
+        json={"api_key": "updated-key-5678"},
     )
     assert save_res.status_code == 200
     assert "updated-key-5678" in (tmp_path / ".env").read_text(encoding="utf-8")
 
-    # Subsequent open on device-A: no longer prompts, returns updated key
-    res2 = client.get("/api/config/gemini-key", params={"device_id": "device-A"})
+    # Subsequent GET /api/config/gemini-key returns updated masked key
+    res2 = client.get("/api/config/gemini-key")
     assert res2.status_code == 200
     d2 = res2.json()
-    assert d2["api_key"] == "updated-key-5678"
-    assert d2["is_new_device"] is False
+    assert d2["configured"] is True
+    assert "api_key" not in d2
+    assert d2["masked_key"] == "upda••••••••5678"
     assert d2["needs_prompt"] is False
-
-    # First open on a new device-B: reprompts even though key is already configured
-    res3 = client.get("/api/config/gemini-key", params={"device_id": "device-B"})
-    assert res3.status_code == 200
-    d3 = res3.json()
-    assert d3["configured"] is True
-    assert d3["is_new_device"] is True
-    assert d3["needs_prompt"] is True
-
-    # Acknowledging device-B (e.g., clicking Keep Current / Close) stops future reprompts
-    ack_res = client.post("/api/config/device-ack", json={"device_id": "device-B"})
-    assert ack_res.status_code == 200
-
-    res4 = client.get("/api/config/gemini-key", params={"device_id": "device-B"})
-    assert res4.status_code == 200
-    d4 = res4.json()
-    assert d4["is_new_device"] is False
-    assert d4["needs_prompt"] is False
 
     # Deleting the key removes it from environment and .env
     del_res = client.delete("/api/config/gemini-key")
@@ -223,12 +206,12 @@ def test_get_gemini_key_and_device_prompt_lifecycle(tmp_path, monkeypatch):
     assert "GEMINI_API_KEY" not in server.os.environ
     assert "GEMINI_API_KEY=" not in (tmp_path / ".env").read_text(encoding="utf-8")
 
-    res5 = client.get("/api/config/gemini-key", params={"device_id": "device-B"})
-    assert res5.status_code == 200
-    d5 = res5.json()
-    assert d5["configured"] is False
-    assert d5["api_key"] == ""
-    assert d5["needs_prompt"] is True
+    res3 = client.get("/api/config/gemini-key")
+    assert res3.status_code == 200
+    d3 = res3.json()
+    assert d3["configured"] is False
+    assert d3["masked_key"] == ""
+    assert d3["needs_prompt"] is True
 
 
 def test_single_active_job_lock_and_lease_recovery(tmp_path, monkeypatch):
@@ -456,3 +439,79 @@ def test_delete_individual_check(tmp_path, monkeypatch):
 
     res_404 = client.delete(f"/api/campaigns/{cid}/checks/999")
     assert res_404.status_code == 404
+
+
+def test_current_job_hydrates_campaign_metadata_from_report_path(tmp_path, monkeypatch):
+    import json
+    import database
+
+    test_db = tmp_path / "test_qc.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
+    report_file = tmp_path / "report_campaign36796573_check1.json"
+    report_file.write_text(
+        json.dumps(
+            {
+                "campaign_id": "36796573",
+                "campaign_name": "Ford Ranger RAQ",
+                "target_model": "Ranger",
+                "campaign_type": "RAQ",
+                "summary": {"total_placements": 21},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    missing_report = tmp_path / "missing_report.json"
+
+    acquired, token, _ = database.acquire_job_lock(
+        job_id="job-hydrate-1",
+        job_type="EXCEL",
+        instance_id="test-inst",
+        total_placements=21,
+        metadata={
+            "campaigns": [
+                {
+                    "campaign_id": "36796573",
+                    "report_path": str(report_file),
+                    "total": 21,
+                },
+                {
+                    "campaign_id": "99999999",
+                    "report_path": str(missing_report),
+                    "total": 5,
+                },
+            ]
+        },
+        db_path=test_db,
+    )
+    assert acquired is True
+    assert token is not None
+    database.update_job_status(
+        job_id="job-hydrate-1",
+        fencing_token=token,
+        status="COMPLETED",
+        verdict="PASS",
+        db_path=test_db,
+    )
+
+    res = client.get("/api/jobs/current")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["job_id"] == "job-hydrate-1"
+    campaigns = data["campaigns"]
+    assert len(campaigns) == 2
+
+    c1 = campaigns[0]
+    assert c1["campaign_id"] == "36796573"
+    assert c1["campaign_name"] == "Ford Ranger RAQ"
+    assert c1["target_model"] == "Ranger"
+    assert c1["campaign_type"] == "RAQ"
+    assert c1["total_placements"] == 21
+
+    c2 = campaigns[1]
+    assert c2["campaign_id"] == "99999999"
+    assert "target_model" not in c2
+    assert "campaign_type" not in c2
+    assert "total_placements" not in c2

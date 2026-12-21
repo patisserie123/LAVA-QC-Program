@@ -270,6 +270,7 @@ async def run_full_audit(
     cancel_event: Optional[asyncio.Event] = None,
     job_id: Optional[str] = None,
     fencing_token: Optional[int] = None,
+    selected_sheets: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """
     Runs full campaign audit from an uploaded Excel file.
@@ -289,9 +290,11 @@ async def run_full_audit(
         return False
 
     try:
-        parsed_list = parse_excel_media_plan(excel_path)
+        if selected_sheets is not None and len(selected_sheets) == 0:
+            raise ValueError("No valid placements found in the selected worksheets.")
+        parsed_list = parse_excel_media_plan(excel_path, selected_sheets=selected_sheets)
         if not parsed_list:
-            raise ValueError("No valid placements could be parsed from the Excel file.")
+            raise ValueError("No valid placements found in the selected worksheets.")
 
         # Group placements by campaign_id
         campaign_groups: dict[int, list[ParsedPlacement]] = {}

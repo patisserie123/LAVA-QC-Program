@@ -152,18 +152,266 @@ def _extract_sheet_contract_metadata(sheet: Any) -> dict[str, Optional[str]]:
     }
 
 
-def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
+class ExcelFormatError(ValueError):
+    """Raised when an Excel media plan fails format pre-check before any checks run."""
+
+    def __init__(self, errors: list[str]):
+        self.errors = errors
+        super().__init__("; ".join(errors))
+
+
+def _discover_columns(headers: list[str]) -> dict[str, int]:
+    """Discovers column indices from a normalized (lowercased, stripped) header row."""
+    cols = {
+        "campaign_id": -1,
+        "campaign_name": -1,
+        "placement_id": -1,
+        "placement_name": -1,
+        "dimension": -1,
+        "tag": -1,
+        "iframe_tag": -1,
+        "adv_id": -1,
+        "adv_name": -1,
+    }
+    for i, h in enumerate(headers):
+        if h == "campaign id":
+            cols["campaign_id"] = i
+        elif "campaign" in h and cols["campaign_name"] == -1:
+            cols["campaign_name"] = i
+        elif h == "placement id":
+            cols["placement_id"] = i
+        elif h == "placement name" or ("placement" in h and "name" in h):
+            cols["placement_name"] = i
+        elif ("dimension" in h or "size" in h) and cols["dimension"] == -1:
+            cols["dimension"] = i
+        elif h == "javascript tag":
+            cols["tag"] = i
+        elif "iframe" in h and "tag" in h:
+            cols["iframe_tag"] = i
+        elif ("tag" in h or "dcm" in h) and cols["tag"] == -1 and "standard" not in h and "internal" not in h and "vast" not in h:
+            cols["tag"] = i
+        elif h == "advertiser id":
+            cols["adv_id"] = i
+        elif "advertiser" in h and cols["adv_name"] == -1:
+            cols["adv_name"] = i
+    return cols
+
+
+EXPECTED_CONTRACT_LABELS = [
+    (3, "Advertiser ID"),
+    (4, "Advertiser Name"),
+    (5, "Campaign ID"),
+    (6, "Campaign Name"),
+]
+
+EXPECTED_ROW_13_HEADERS = [
+    ("B", "Advertiser ID"),
+    ("C", "Advertiser Name"),
+    ("D", "Campaign ID"),
+    ("E", "Campaign Name"),
+    ("F", "Placement ID"),
+    ("G", "Placement External ID"),
+    ("H", "Site"),
+    ("I", "Placement Name"),
+    ("J", "Placement Compatibility"),
+    ("K", "Dimensions"),
+    ("L", "Start Date"),
+    ("M", "End Date"),
+    ("N", "Standard Tag"),
+    ("O", "Iframes/JavaScript Tag"),
+    ("P", "Internal Redirect Tag"),
+    ("Q", "JavaScript Tag"),
+]
+
+
+def _is_merged_range(sheet: Any, target_range: str) -> bool:
+    """Returns True if target_range (e.g. 'B2:M2') is an exact merged range on the sheet."""
+    target = target_range.upper()
+    return any(str(mr).upper() == target for mr in sheet.merged_cells.ranges)
+
+
+def _is_numeric_id(value: Any) -> bool:
+    """Returns True if value represents a numeric ID (int, whole float, or digits-only string)."""
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return value.is_integer()
+    text = str(value).strip()
+    return bool(text) and text.isdigit()
+
+
+def list_excel_worksheets(file_path: Path | str) -> list[str]:
+    """
+    Lightweight helper that returns exact worksheet names in workbook order
+    without running strict Excel format validation.
+    Skips completely empty worksheets.
+    """
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        names: list[str] = []
+        for sheet in wb.worksheets:
+            has_any_data = False
+            for row in sheet.iter_rows(values_only=True):
+                if any(cell is not None and str(cell).strip() for cell in row):
+                    has_any_data = True
+                    break
+            if has_any_data:
+                names.append(sheet.title)
+        return names
+    finally:
+        wb.close()
+
+
+def validate_excel_format(
+    file_path: Path | str,
+    selected_sheets: Optional[list[str]] = None,
+) -> list[str]:
+    """
+    Pre-check that an Excel media plan strictly matches the CM360 template format:
+      - B2:M2 merged saying 'Contract Information'
+      - B3:H3 .. B6:H6 merged labels: Advertiser ID, Advertiser Name, Campaign ID, Campaign Name
+      - I3:M3 .. I6:M6 merged values (non-empty; Advertiser ID and Campaign ID numeric)
+      - Row 13 headers in B13:Q13 match the expected CM360 columns
+      - All IDs throughout the sheet (I3, I5, and B, D, F, G in data rows >= 14) are numbers
+    When selected_sheets is provided, only those worksheets are validated.
+    Returns a list of human-readable error strings indicating exact cell/range locations.
+    """
+    try:
+        wb = openpyxl.load_workbook(file_path, data_only=True)
+    except Exception as e:
+        return [f"Invalid Excel file: unable to open workbook ({e})."]
+
+    if not wb.worksheets:
+        return ["Invalid Excel file: workbook contains no worksheets."]
+
+    selected_set = set(selected_sheets) if selected_sheets is not None else None
+    errors: list[str] = []
+    non_empty_sheets = 0
+
+    for sheet in wb.worksheets:
+        if selected_set is not None and sheet.title not in selected_set:
+            continue
+        rows = list(sheet.iter_rows(values_only=True))
+        has_any_data = any(
+            cell is not None and str(cell).strip()
+            for r in rows
+            for cell in r
+        )
+        if not has_any_data:
+            continue
+        non_empty_sheets += 1
+        sname = sheet.title
+
+        # 1. B2:M2 merged saying "Contract Information"
+        if not _is_merged_range(sheet, "B2:M2"):
+            errors.append(
+                f"Sheet '{sname}': Range B2:M2 must be merged and contain 'Contract Information'."
+            )
+        else:
+            b2_val = _read_cell_or_merged(sheet, "B2") or ""
+            if b2_val.strip().lower() != "contract information":
+                errors.append(
+                    f"Sheet '{sname}': Merged range B2:M2 must say 'Contract Information' (found '{b2_val}')."
+                )
+
+        # 2. Rows 3-6: B:H merged labels, I:M merged values
+        for row_num, expected_label in EXPECTED_CONTRACT_LABELS:
+            label_range = f"B{row_num}:H{row_num}"
+            val_range = f"I{row_num}:M{row_num}"
+            if not _is_merged_range(sheet, label_range):
+                errors.append(
+                    f"Sheet '{sname}': Range {label_range} must be merged and contain '{expected_label}'."
+                )
+            else:
+                label_val = _read_cell_or_merged(sheet, f"B{row_num}") or ""
+                if label_val.strip().lower() != expected_label.lower():
+                    errors.append(
+                        f"Sheet '{sname}': Merged range {label_range} must say '{expected_label}' (found '{label_val}')."
+                    )
+
+            if not _is_merged_range(sheet, val_range):
+                errors.append(
+                    f"Sheet '{sname}': Range {val_range} must be merged with the value for '{expected_label}'."
+                )
+            else:
+                val = sheet[f"I{row_num}"].value
+                if val is None or not str(val).strip():
+                    errors.append(
+                        f"Sheet '{sname}': Merged range {val_range} ({expected_label}) is empty."
+                    )
+                elif expected_label in ("Advertiser ID", "Campaign ID") and not _is_numeric_id(val):
+                    errors.append(
+                        f"Sheet '{sname}' cell I{row_num}: {expected_label} '{val}' must be a number."
+                    )
+
+        # 3. Row 13 headers (B13:Q13)
+        for col_letter, expected_header in EXPECTED_ROW_13_HEADERS:
+            cell_coord = f"{col_letter}13"
+            actual_val = sheet[cell_coord].value
+            actual_str = str(actual_val).strip() if actual_val is not None else ""
+            if actual_str.lower() != expected_header.lower():
+                errors.append(
+                    f"Sheet '{sname}' cell {cell_coord}: Expected header '{expected_header}', found '{actual_str}'."
+                )
+
+        # 4. All IDs in data rows (row >= 14) must be numbers
+        for row_idx in range(14, sheet.max_row + 1):
+            row_vals = [sheet.cell(row_idx, c).value for c in range(2, 18)]
+            if not any(v is not None and str(v).strip() for v in row_vals):
+                continue
+            for col_letter, label, required in [
+                ("B", "Advertiser ID", True),
+                ("D", "Campaign ID", True),
+                ("F", "Placement ID", True),
+                ("G", "Placement External ID", False),
+            ]:
+                coord = f"{col_letter}{row_idx}"
+                val = sheet[coord].value
+                if val is None or not str(val).strip():
+                    if required:
+                        errors.append(
+                            f"Sheet '{sname}' cell {coord}: {label} is missing (must be a number)."
+                        )
+                elif not _is_numeric_id(val):
+                    errors.append(
+                        f"Sheet '{sname}' cell {coord}: {label} '{val}' must be a number."
+                    )
+
+    if non_empty_sheets == 0:
+        if selected_set is not None:
+            errors.append("Invalid Excel file: no selected worksheets contain data.")
+        else:
+            errors.append("Invalid Excel file: all worksheets are empty.")
+
+    return errors
+
+
+def parse_excel_media_plan(
+    file_path: Path | str,
+    selected_sheets: Optional[list[str]] = None,
+) -> list[ParsedPlacement]:
     """
     Reads an Excel media plan (.xlsx) and returns parsed placements.
     Supports workbooks containing multiple worksheets for different campaigns.
-    Uses Column 11 for Dimension and Column 17 for Tag (1-indexed),
-    while also supporting header-based auto-discovery on each sheet.
+    When selected_sheets is provided, only those worksheets are validated and parsed.
+    Runs Excel format pre-check first; raises ExcelFormatError if the format is invalid.
     Applies Fast Pre-Browser Validation.
     """
+    format_errors = validate_excel_format(file_path, selected_sheets=selected_sheets)
+    if format_errors:
+        raise ExcelFormatError(format_errors)
+
+    selected_set = set(selected_sheets) if selected_sheets is not None else None
     wb = openpyxl.load_workbook(file_path, data_only=True)
     all_placements: list[ParsedPlacement] = []
 
     for sheet_idx, sheet in enumerate(wb.worksheets):
+        if selected_set is not None and sheet.title not in selected_set:
+            continue
         rows = list(sheet.iter_rows(values_only=True))
         if not rows or len(rows) < 2:
             continue
@@ -188,49 +436,20 @@ def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
             else {}
         )
 
-        # Look for header columns or fallback to default indices
-        col_campaign_id = -1
-        col_campaign_name = -1
-        col_placement_id = -1
-        col_placement_name = -1
-        col_dimension = -1
-        col_tag = -1
-        col_iframe_tag = -1
-        col_adv_id = -1
-        col_adv_name = -1
+        # Look for header columns using shared discovery helper
+        cols = _discover_columns(headers)
+        col_campaign_id = cols["campaign_id"]
+        col_campaign_name = cols["campaign_name"]
+        col_placement_id = cols["placement_id"]
+        col_placement_name = cols["placement_name"]
+        col_dimension = cols["dimension"]
+        col_tag = cols["tag"]
+        col_iframe_tag = cols["iframe_tag"]
+        col_adv_id = cols["adv_id"]
+        col_adv_name = cols["adv_name"]
 
-        for i, h in enumerate(headers):
-            if h == "campaign id":
-                col_campaign_id = i
-            elif "campaign" in h and col_campaign_name == -1:
-                col_campaign_name = i
-            elif h == "placement id":
-                col_placement_id = i
-            elif h == "placement name" or ("placement" in h and "name" in h):
-                col_placement_name = i
-            elif ("dimension" in h or "size" in h) and col_dimension == -1:
-                col_dimension = i
-            elif h == "javascript tag":
-                col_tag = i
-            elif "iframe" in h and "tag" in h:
-                col_iframe_tag = i
-            elif ("tag" in h or "dcm" in h) and col_tag == -1 and "standard" not in h and "internal" not in h and "vast" not in h:
-                col_tag = i
-            elif h == "advertiser id":
-                col_adv_id = i
-            elif "advertiser" in h and col_adv_name == -1:
-                col_adv_name = i
-
-        # Fallback defaults if not matched by headers
-        if col_placement_id == -1:
-            col_placement_id = 4 if len(headers) > 4 and "placement" in headers[4] else 5
-        if col_placement_name == -1:
-            col_placement_name = 8 if len(headers) > 8 else 1
-        if col_dimension == -1:
-            col_dimension = 10
-        if col_tag == -1:
-            col_tag = 16
-
+        # Always read JavaScript Tag from Column Q (index 16)
+        col_tag = 16
         start_row = header_idx + 1
 
         for row_num, row in enumerate(rows[start_row:], start=start_row + 1):
@@ -242,11 +461,8 @@ def parse_excel_media_plan(file_path: Path | str) -> list[ParsedPlacement]:
                     return str(row[idx]).strip()
                 return default
 
-            # Check if this row has placement content
+            # Read JavaScript Tag strictly from Column Q
             raw_tag = get_val(col_tag, "")
-            # Fallback to iframe tag if primary javascript tag is empty
-            if not raw_tag and col_iframe_tag != -1:
-                raw_tag = get_val(col_iframe_tag, "")
 
             raw_dim = get_val(col_dimension, "")
             if not raw_tag and not raw_dim:

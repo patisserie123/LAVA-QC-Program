@@ -16,7 +16,7 @@
       <div class="logo-badge">LDG</div>
       <div>
         <h1 class="header-title">LAVA DIGITAL GROUP — BANNER QC ENGINE</h1>
-        <p class="header-subtitle">Google Campaign Manager 360 (CM360) Automated Quality Assurance</p>
+        <p class="header-subtitle">Automated Quality Assurance</p>
       </div>
     </div>
     <div class="header-actions" style="display:flex;align-items:center;gap:12px;">
@@ -29,7 +29,6 @@
           <option value="auto" selected>Automatic</option>
           <option value="vision">Apple Vision</option>
           <option value="gemini">Gemini Vision</option>
-          <option value="easyocr">EasyOCR</option>
         </select>
         <select id="ocr-scope-select" class="btn btn-secondary" style="background:#4a5568;color:#fff;border:none;">
           <option value="run" selected>Only for this run</option>
@@ -72,6 +71,7 @@
               <span id="concurrency-val">8</span>
               <button id="btn-inc-concurrency" class="btn-step">+</button>
             </div>
+            <button id="btn-edit-check" type="button" class="btn btn-outline" style="display: none;">Edit Check</button>
             <button id="btn-start-audit" class="btn btn-primary">Start Full Campaign Audit</button>
             <button id="btn-cancel-staged" class="btn btn-outline">Cancel</button>
           </div>
@@ -153,7 +153,10 @@
       <section class="card campaigns-section">
         <div class="section-header-flex">
           <h2 class="section-title">All Campaigns</h2>
-          <button id="btn-refresh-campaigns" class="btn-refresh" title="Refresh">↻ Refresh</button>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button id="btn-storage-cleanup" type="button" class="btn-refresh" title="Manage stored checks and bulk delete options">🧹 Cleanup</button>
+            <button id="btn-refresh-campaigns" class="btn-refresh" title="Refresh">↻ Refresh</button>
+          </div>
         </div>
         
         <div id="campaigns-tree" class="campaigns-tree">
@@ -220,14 +223,13 @@
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
         <div id="gemini-key-first-open-banner" style="display:none;background:var(--warning-bg);border:1px solid var(--warning);color:var(--text-main);border-radius:6px;padding:10px 12px;font-size:0.85rem;line-height:1.4;">
-          New device detected. Please enter or confirm your Gemini API key for this device.
+          No Gemini API key is configured on the server. Please enter a Gemini API key to enable Gemini Vision OCR.
         </div>
 
         <div style="display:flex;flex-direction:column;gap:6px;">
           <label for="current-gemini-key-display" style="font-weight:600;font-size:0.88rem;">Current API Key</label>
           <div style="display:flex;gap:8px;align-items:center;">
-            <input type="password" id="current-gemini-key-display" readonly placeholder="Not configured" autocomplete="off" style="flex:1;padding:8px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-main);font-family:var(--font-mono);font-size:0.85rem;">
-            <button type="button" id="btn-toggle-current-key-vis" class="btn btn-outline" style="padding:7px 10px;font-size:0.8rem;">Show</button>
+            <input type="text" id="current-gemini-key-display" readonly placeholder="Not configured" autocomplete="off" style="flex:1;padding:8px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-main);font-family:var(--font-mono);font-size:0.85rem;">
             <button type="button" id="btn-delete-gemini-key" class="btn-delete" style="padding:7px 10px;font-size:0.8rem;">Delete</button>
           </div>
         </div>
@@ -238,7 +240,7 @@
             <input type="password" id="new-gemini-key-input" placeholder="Enter new Gemini API key (AIza...)" autocomplete="off" style="flex:1;padding:8px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-main);font-family:var(--font-mono);font-size:0.85rem;">
             <button type="button" id="btn-toggle-new-key-vis" class="btn btn-outline" style="padding:7px 10px;font-size:0.8rem;">Show</button>
           </div>
-          <p class="muted-text" style="font-size:0.78rem;margin:0;">Saved permanently until changed. New devices are prompted on first open.</p>
+          <p class="muted-text" style="font-size:0.78rem;margin:0;">Saved on the server and shared across all devices.</p>
           <div id="gemini-key-modal-status" style="font-size:0.82rem;display:none;"></div>
         </div>
       </div>
@@ -272,6 +274,96 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=9"></script>
+  <!-- MODAL: STORAGE CLEANUP -->
+  <div id="storage-cleanup-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-card" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3>🧹 Storage Cleanup</h3>
+        <button class="modal-close" id="btn-close-storage-modal">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <p id="storage-preview-summary" class="muted-text" style="margin:0;font-size:0.85rem;">Loading storage preview...</p>
+
+        <div class="cleanup-options-list">
+          <div class="cleanup-option-card">
+            <div class="cleanup-option-info">
+              <strong>Delete checks older than 60 days</strong>
+              <span id="cleanup-60d-preview" class="muted-text">Calculating...</span>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-cleanup-60d">Delete &gt;60 days</button>
+          </div>
+
+          <div class="cleanup-option-card">
+            <div class="cleanup-option-info">
+              <strong>Keep only 2 most recent checks per campaign</strong>
+              <span id="cleanup-keep2-preview" class="muted-text">Calculating...</span>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-cleanup-keep2">Keep 2 recent</button>
+          </div>
+
+          <div class="cleanup-option-card cleanup-option-danger">
+            <div class="cleanup-option-info">
+              <strong>Delete everything stored</strong>
+              <span id="cleanup-all-preview" class="muted-text">Calculating...</span>
+            </div>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-cleanup-all">Delete All</button>
+          </div>
+        </div>
+
+        <div id="cleanup-confirm-divider" class="cleanup-divider" style="display:none;">
+          <span>Confirm Action</span>
+        </div>
+
+        <div id="cleanup-confirm-box" class="cleanup-confirm-box" style="display:none;">
+          <p id="cleanup-confirm-text" style="margin:0 0 10px 0;font-size:0.88rem;line-height:1.45;"></p>
+          <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-cleanup-cancel-confirm">Cancel</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-cleanup-execute-confirm">Confirm Delete</button>
+          </div>
+        </div>
+
+        <div id="cleanup-active-job-box" class="cleanup-confirm-box" style="display:none;">
+          <p style="margin:0 0 10px 0;font-size:0.88rem;line-height:1.45;">
+            A job is currently active. Choose how to proceed:
+          </p>
+          <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-cleanup-abort-active">Cancel Delete</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-cleanup-exclude-active">Delete everything except the current active job</button>
+          </div>
+        </div>
+
+        <div id="cleanup-status-msg" style="font-size:0.85rem;display:none;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-dismiss-storage-modal" class="btn btn-outline">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT CHECK (WORKSHEET SELECTION) -->
+  <div id="edit-check-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-card edit-check-modal-card">
+      <div class="modal-header">
+        <h3>Edit Check</h3>
+        <button type="button" class="modal-close" id="btn-close-edit-check-modal">&times;</button>
+      </div>
+      <div class="modal-body edit-check-modal-body">
+        <div class="edit-check-toolbar">
+          <span class="muted-text" id="edit-check-count-label">0 of 0 worksheets selected</span>
+          <label class="edit-check-select-all">
+            <input type="checkbox" id="edit-check-select-all-checkbox">
+            <span>Select All</span>
+          </label>
+        </div>
+        <div id="edit-check-worksheet-list" class="edit-check-worksheet-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-edit-check" class="btn btn-outline">Cancel</button>
+        <button type="button" id="btn-apply-edit-check" class="btn btn-primary">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,7 @@ from config import (
     SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
 )
 import database
-from parser import parse_excel_media_plan
+from parser import ExcelFormatError, list_excel_worksheets, parse_excel_media_plan, validate_excel_format
 from runner import BrowserManager
 
 BASE_DIR = Path(__file__).parent
@@ -99,11 +100,12 @@ class TestTagRequest(BaseModel):
 
 class GeminiKeyRequest(BaseModel):
     api_key: str
-    device_id: Optional[str] = None
 
 
-class DeviceAckRequest(BaseModel):
-    device_id: str
+class StorageCleanupRequest(BaseModel):
+    mode: str
+    dry_run: bool = False
+    exclude_active_job: bool = False
 
 
 @app.middleware("http")
@@ -307,7 +309,7 @@ async def api_test_single_tag(req: TestTagRequest):
 
 @app.post("/api/upload")
 async def api_upload_excel(file: UploadFile = File(...)):
-    """Receives an Excel file, saves temporarily, and returns parsed placement preview."""
+    """Receives an Excel file, saves to staging, and returns worksheet list (with best-effort preview)."""
     if not file.filename.endswith((".xlsx", ".xlsm")):
         raise HTTPException(status_code=400, detail="Only .xlsx or .xlsm files are supported.")
 
@@ -316,9 +318,15 @@ async def api_upload_excel(file: UploadFile = File(...)):
         contents = await file.read()
         temp_file.write_bytes(contents)
 
-        placements = parse_excel_media_plan(temp_file)
-        if not placements:
-            raise HTTPException(status_code=400, detail="No placements detected in uploaded sheet.")
+        try:
+            sheet_names = list_excel_worksheets(temp_file)
+        except Exception as e:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid Excel file: unable to open workbook ({e}).",
+            )
+        if not sheet_names:
+            raise HTTPException(status_code=400, detail="Invalid Excel file: all worksheets are empty.")
 
         # Save to a persistent staging area so audit can run against it
         staging_dir = OUTPUT_DIR / "staging"
@@ -326,46 +334,72 @@ async def api_upload_excel(file: UploadFile = File(...)):
         staged_path = staging_dir / f"{uuid.uuid4()}_{file.filename}"
         shutil.copy(temp_file, staged_path)
 
-        # Multi-campaign & multi-worksheet detection
-        campaign_groups: dict[int, list] = {}
-        sheet_names = sorted(list(set(p.sheet_name for p in placements if p.sheet_name)))
-        for p in placements:
-            campaign_groups.setdefault(p.campaign_id, []).append(p)
+        # Best-effort parse for preview metadata; do NOT block upload on format errors
+        # because the user may exclude non-template worksheets via "Edit Check".
+        placements = []
+        format_valid = True
+        try:
+            placements = parse_excel_media_plan(temp_file)
+        except ExcelFormatError:
+            format_valid = False
+        except Exception:
+            format_valid = False
 
-        campaigns_summary = []
-        for cid, plist in campaign_groups.items():
-            c_sheets = sorted(list(set(p.sheet_name for p in plist if p.sheet_name)))
-            campaigns_summary.append({
-                "campaign_id": cid,
-                "campaign_name": plist[0].campaign_name,
-                "sheets": c_sheets,
-                "total_placements": len(plist),
-            })
+        if placements:
+            campaign_groups: dict[int, list] = {}
+            for p in placements:
+                campaign_groups.setdefault(p.campaign_id, []).append(p)
 
-        preview = {
-            "staged_path": str(staged_path),
-            "filename": file.filename,
-            "campaign_id": placements[0].campaign_id,
-            "campaign_name": placements[0].campaign_name,
-            "advertiser_name": placements[0].advertiser_name,
-            "total_placements": len(placements),
-            "total_campaigns": len(campaign_groups),
-            "worksheets": sheet_names,
-            "campaigns": campaigns_summary,
-            "pre_check_failures": sum(1 for p in placements if not p.pre_check_passed),
-            "placements": [
-                {
-                    "placement_id": p.placement_id,
-                    "placement_name": p.placement_name,
-                    "declared_dimension": p.declared_dimension,
-                    "series_canonical": p.series_canonical,
-                    "sheet_name": p.sheet_name,
-                    "pre_check_passed": p.pre_check_passed,
-                    "failures": p.failures,
-                }
-                for p in placements
-            ],
-        }
+            campaigns_summary = []
+            for cid, plist in campaign_groups.items():
+                c_sheets = sorted(list(set(p.sheet_name for p in plist if p.sheet_name)))
+                campaigns_summary.append({
+                    "campaign_id": cid,
+                    "campaign_name": plist[0].campaign_name,
+                    "sheets": c_sheets,
+                    "total_placements": len(plist),
+                })
+
+            preview = {
+                "staged_path": str(staged_path),
+                "filename": file.filename,
+                "campaign_id": placements[0].campaign_id,
+                "campaign_name": placements[0].campaign_name,
+                "advertiser_name": placements[0].advertiser_name,
+                "total_placements": len(placements),
+                "total_campaigns": len(campaign_groups),
+                "worksheets": sheet_names,
+                "format_valid": format_valid,
+                "campaigns": campaigns_summary,
+                "pre_check_failures": sum(1 for p in placements if not p.pre_check_passed),
+                "placements": [
+                    {
+                        "placement_id": p.placement_id,
+                        "placement_name": p.placement_name,
+                        "declared_dimension": p.declared_dimension,
+                        "series_canonical": p.series_canonical,
+                        "sheet_name": p.sheet_name,
+                        "pre_check_passed": p.pre_check_passed,
+                        "failures": p.failures,
+                    }
+                    for p in placements
+                ],
+            }
+        else:
+            preview = {
+                "staged_path": str(staged_path),
+                "filename": file.filename,
+                "campaign_id": None,
+                "campaign_name": None,
+                "advertiser_name": None,
+                "total_placements": 0,
+                "total_campaigns": 0,
+                "worksheets": sheet_names,
+                "format_valid": format_valid,
+                "campaigns": [],
+                "pre_check_failures": 0,
+                "placements": [],
+            }
         return preview
     finally:
         if temp_file.exists():
@@ -377,11 +411,33 @@ async def api_start_audit(
     staged_path: str = Form(...),
     concurrency: int = Form(8),
     ocr_backend: str = Form("auto"),
+    selected_sheets: Optional[str] = Form(None),
 ):
     """Starts a full campaign audit job and returns 202 Accepted (or 409 Conflict)."""
     file_path = Path(staged_path)
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Staged media plan file not found.")
+
+    parsed_selected_sheets: Optional[list[str]] = None
+    if selected_sheets is not None:
+        try:
+            loaded = json.loads(selected_sheets)
+        except Exception:
+            raise HTTPException(status_code=400, detail="selected_sheets must be a valid JSON array of worksheet names.")
+        if (
+            not isinstance(loaded, list)
+            or len(loaded) == 0
+            or not all(isinstance(item, str) and item.strip() for item in loaded)
+        ):
+            raise HTTPException(status_code=400, detail="selected_sheets must be a non-empty list of worksheet names.")
+        parsed_selected_sheets = loaded
+
+    format_errors = validate_excel_format(file_path, selected_sheets=parsed_selected_sheets)
+    if format_errors:
+        raise HTTPException(
+            status_code=400,
+            detail="Excel format pre-check failed:\n" + "\n".join(format_errors),
+        )
 
     database.init_db()
     job_id = str(uuid.uuid4())
@@ -421,6 +477,7 @@ async def api_start_audit(
                 cancel_event=cancel_event,
                 job_id=job_id,
                 fencing_token=fencing_token,
+                selected_sheets=parsed_selected_sheets,
             )
         except Exception as e:
             database.update_job_status(job_id, fencing_token, "FAILED", verdict="FAILED")
@@ -496,6 +553,35 @@ async def api_get_current_job():
         except Exception:
             meta = {}
 
+    campaigns = meta.get("campaigns")
+    if isinstance(campaigns, list):
+        hydrated_campaigns = []
+        for camp in campaigns:
+            if not isinstance(camp, dict):
+                hydrated_campaigns.append(camp)
+                continue
+            entry = dict(camp)
+            report_path = entry.get("report_path")
+            if report_path:
+                rp = Path(report_path)
+                if rp.is_file():
+                    try:
+                        report_data = json.loads(rp.read_text(encoding="utf-8"))
+                        if isinstance(report_data, dict):
+                            if "campaign_name" in report_data:
+                                entry["campaign_name"] = report_data["campaign_name"]
+                            if "target_model" in report_data:
+                                entry["target_model"] = report_data["target_model"]
+                            if "campaign_type" in report_data:
+                                entry["campaign_type"] = report_data["campaign_type"]
+                            summary = report_data.get("summary")
+                            if isinstance(summary, dict) and "total_placements" in summary:
+                                entry["total_placements"] = summary["total_placements"]
+                    except Exception:
+                        pass
+            hydrated_campaigns.append(entry)
+        campaigns = hydrated_campaigns
+
     results = database.get_job_results(job["job_id"])
     return {
         "job_id": job["job_id"],
@@ -513,7 +599,7 @@ async def api_get_current_job():
         },
         "results": results,
         "unrun_summary": meta.get("unrun_summary"),
-        "campaigns": meta.get("campaigns"),
+        "campaigns": campaigns,
         "target_model": meta.get("target_model"),
         "campaign_type": meta.get("campaign_type"),
         "summary_markdown": meta.get("summary_markdown"),
@@ -720,6 +806,272 @@ async def api_delete_check(campaign_id: int, check_id: int):
     return {"status": "success", "campaign_id": campaign_id, "check_id": check_id}
 
 
+def _is_within_output_dir(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+        root = OUTPUT_DIR.resolve()
+        return resolved == root or root in resolved.parents
+    except Exception:
+        return False
+
+
+def _remove_check_artifacts(check_row: dict[str, Any]) -> None:
+    campaign_id = check_row.get("campaign_id")
+    check_num = check_row.get("check_num") or check_row.get("check_id")
+    check_dir = OUTPUT_DIR / str(campaign_id) / "checks" / str(check_num)
+    if _is_within_output_dir(check_dir) and check_dir.exists():
+        shutil.rmtree(check_dir, ignore_errors=True)
+    for key in ("report_path", "summary_path"):
+        raw = check_row.get(key)
+        if raw:
+            try:
+                p = Path(raw)
+                if _is_within_output_dir(p) and p.exists() and p.is_file():
+                    p.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+def _extract_active_job_context(active_jobs: list[dict[str, Any]]) -> tuple[set[int], set[Path], bool]:
+    """Returns (campaign_ids, staged_paths, has_active_single_tag)."""
+    campaign_ids: set[int] = set()
+    staged_paths: set[Path] = set()
+    has_single_tag = False
+    for job in active_jobs:
+        if job.get("job_type") == "SINGLE_TAG":
+            has_single_tag = True
+        meta_raw = job.get("metadata_json")
+        if not meta_raw:
+            continue
+        try:
+            meta = json.loads(meta_raw)
+        except Exception:
+            continue
+        if meta.get("staged_path"):
+            try:
+                staged_paths.add(Path(meta["staged_path"]).resolve())
+            except Exception:
+                pass
+        for camp in meta.get("campaigns") or []:
+            if isinstance(camp, dict) and camp.get("campaign_id") is not None:
+                try:
+                    campaign_ids.add(int(camp["campaign_id"]))
+                except Exception:
+                    pass
+    return campaign_ids, staged_paths, has_single_tag
+
+
+def _cleanup_staging_dir(
+    older_than: Optional[datetime] = None,
+    exclude_paths: Optional[set[Path]] = None,
+) -> None:
+    staging_dir = OUTPUT_DIR / "staging"
+    if not staging_dir.exists() or not _is_within_output_dir(staging_dir):
+        return
+    excl = exclude_paths or set()
+    cutoff_ts = older_than.timestamp() if older_than is not None else None
+    for entry in list(staging_dir.iterdir()):
+        try:
+            if not _is_within_output_dir(entry):
+                continue
+            if entry.resolve() in excl:
+                continue
+            if cutoff_ts is not None and entry.stat().st_mtime >= cutoff_ts:
+                continue
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _cleanup_preview_dir(skip: bool = False) -> None:
+    if skip:
+        return
+    preview_dir = OUTPUT_DIR / "preview"
+    if preview_dir.exists() and _is_within_output_dir(preview_dir):
+        shutil.rmtree(preview_dir, ignore_errors=True)
+
+
+def _clear_output_dir(
+    exclude_campaign_ids: Optional[set[int]] = None,
+    exclude_staged_paths: Optional[set[Path]] = None,
+    skip_preview: bool = False,
+) -> int:
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    excl_camps = {str(c) for c in (exclude_campaign_ids or set())}
+    removed = 0
+    for entry in list(OUTPUT_DIR.iterdir()):
+        if not _is_within_output_dir(entry):
+            continue
+        if entry.name == "staging":
+            _cleanup_staging_dir(older_than=None, exclude_paths=exclude_staged_paths)
+            removed += 1
+            continue
+        if entry.name == "preview":
+            if not skip_preview:
+                shutil.rmtree(entry, ignore_errors=True)
+                removed += 1
+            continue
+        if entry.name in excl_camps:
+            continue
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+            removed += 1
+        except Exception:
+            pass
+    return removed
+
+
+@app.get("/api/storage/cleanup-preview")
+async def api_storage_cleanup_preview():
+    """Returns preview counts for all three bulk storage cleanup options."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=60)
+    older_checks, skipped_invalid = database.get_checks_older_than(cutoff)
+    older_check_ids = [int(c["check_id"]) for c in older_checks]
+    empty_camps = database.get_empty_campaign_ids_after_deleting_checks(older_check_ids)
+    beyond_2 = database.get_checks_beyond_recent_limit(keep_per_campaign=2)
+    counts = database.get_storage_counts()
+    active_job_ids = database.get_active_job_ids()
+
+    return {
+        "cutoff_date": cutoff.isoformat(),
+        "older_than_60_days_checks": len(older_checks),
+        "older_than_60_days_empty_campaigns": len(empty_camps),
+        "skipped_invalid_dates": skipped_invalid,
+        "beyond_recent_2_checks": len(beyond_2),
+        "total_campaigns": counts["total_campaigns"],
+        "total_checks": counts["total_checks"],
+        "total_jobs": counts["total_jobs"],
+        "active_job_ids": active_job_ids,
+    }
+
+
+@app.post("/api/storage/cleanup")
+async def api_storage_cleanup(req: StorageCleanupRequest):
+    """Executes one of the three bulk storage cleanup modes."""
+    mode = (req.mode or "").strip()
+    if mode not in ("older_than_60_days", "keep_recent_2", "delete_all"):
+        raise HTTPException(status_code=400, detail=f"Unsupported cleanup mode: {mode}")
+
+    active_jobs = database.get_active_jobs()
+    active_job_ids = [j["job_id"] for j in active_jobs]
+    active_camp_ids, active_staged_paths, has_active_single_tag = _extract_active_job_context(active_jobs)
+
+    if mode == "older_than_60_days":
+        cutoff = datetime.now(timezone.utc) - timedelta(days=60)
+        older_checks, skipped_invalid = database.get_checks_older_than(cutoff)
+        check_ids = [int(c["check_id"]) for c in older_checks]
+        empty_camp_ids = database.get_empty_campaign_ids_after_deleting_checks(check_ids)
+        if req.dry_run:
+            return {
+                "status": "success",
+                "mode": mode,
+                "dry_run": True,
+                "deleted_checks": len(check_ids),
+                "deleted_campaigns": len(empty_camp_ids),
+                "skipped_invalid_dates": skipped_invalid,
+                "cutoff_date": cutoff.isoformat(),
+            }
+        deleted_checks, deleted_campaign_ids = database.delete_checks_by_ids(
+            check_ids, delete_empty_campaigns=True
+        )
+        for ch in deleted_checks:
+            _remove_check_artifacts(ch)
+        for cid in deleted_campaign_ids:
+            camp_dir = OUTPUT_DIR / str(cid)
+            if _is_within_output_dir(camp_dir) and camp_dir.exists():
+                shutil.rmtree(camp_dir, ignore_errors=True)
+        _cleanup_staging_dir(older_than=cutoff, exclude_paths=active_staged_paths)
+        _cleanup_preview_dir(skip=has_active_single_tag)
+        deleted_jobs = database.delete_non_active_jobs(older_than=cutoff)
+        return {
+            "status": "success",
+            "mode": mode,
+            "dry_run": False,
+            "deleted_checks": len(deleted_checks),
+            "deleted_campaigns": len(deleted_campaign_ids),
+            "deleted_jobs": deleted_jobs,
+            "skipped_invalid_dates": skipped_invalid,
+        }
+
+    if mode == "keep_recent_2":
+        to_delete = database.get_checks_beyond_recent_limit(keep_per_campaign=2)
+        check_ids = [int(c["check_id"]) for c in to_delete]
+        if req.dry_run:
+            return {
+                "status": "success",
+                "mode": mode,
+                "dry_run": True,
+                "deleted_checks": len(check_ids),
+                "deleted_campaigns": 0,
+                "skipped_invalid_dates": 0,
+            }
+        deleted_checks, _ = database.delete_checks_by_ids(check_ids, delete_empty_campaigns=False)
+        for ch in deleted_checks:
+            _remove_check_artifacts(ch)
+        _cleanup_staging_dir(older_than=None, exclude_paths=active_staged_paths)
+        _cleanup_preview_dir(skip=has_active_single_tag)
+        deleted_jobs = database.delete_non_active_jobs(older_than=None)
+        return {
+            "status": "success",
+            "mode": mode,
+            "dry_run": False,
+            "deleted_checks": len(deleted_checks),
+            "deleted_campaigns": 0,
+            "deleted_jobs": deleted_jobs,
+            "skipped_invalid_dates": 0,
+        }
+
+    # mode == "delete_all"
+    if active_job_ids and not req.exclude_active_job:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "An audit job is currently active. Cancel delete or delete everything except the current active job.",
+                "active_job_ids": active_job_ids,
+            },
+        )
+
+    counts = database.get_storage_counts()
+    if req.dry_run:
+        return {
+            "status": "success",
+            "mode": mode,
+            "dry_run": True,
+            "deleted_checks": counts["total_checks"],
+            "deleted_campaigns": counts["total_campaigns"],
+            "deleted_jobs": counts["total_jobs"],
+            "skipped_invalid_dates": 0,
+        }
+
+    excl_jobs = active_job_ids if req.exclude_active_job else None
+    excl_camps = sorted(active_camp_ids) if req.exclude_active_job else None
+    db_counts = database.delete_all_stored_data(
+        exclude_job_ids=excl_jobs,
+        exclude_campaign_ids=excl_camps,
+        vacuum=True,
+    )
+    _clear_output_dir(
+        exclude_campaign_ids=active_camp_ids if req.exclude_active_job else None,
+        exclude_staged_paths=active_staged_paths if req.exclude_active_job else None,
+        skip_preview=has_active_single_tag if req.exclude_active_job else False,
+    )
+    return {
+        "status": "success",
+        "mode": mode,
+        "dry_run": False,
+        "deleted_checks": db_counts.get("checks", 0),
+        "deleted_campaigns": db_counts.get("campaigns", 0),
+        "deleted_jobs": db_counts.get("job_runs", 0),
+        "skipped_invalid_dates": 0,
+    }
+
+
 def _mask_api_key(api_key: str) -> str:
     if not api_key:
         return ""
@@ -729,17 +1081,13 @@ def _mask_api_key(api_key: str) -> str:
 
 
 @app.get("/api/config/gemini-key")
-async def api_get_gemini_key(device_id: Optional[str] = None):
-    """Returns the current Gemini API key status and whether the device needs first-open prompting."""
+async def api_get_gemini_key():
+    """Returns the current Gemini API key status."""
     api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GENAI_API_KEY") or "").strip()
-    cleaned_device = (device_id or "").strip()
-    is_new_device = bool(cleaned_device) and not database.is_known_device(cleaned_device)
     return {
         "configured": bool(api_key),
-        "api_key": api_key,
         "masked_key": _mask_api_key(api_key),
-        "is_new_device": is_new_device,
-        "needs_prompt": is_new_device or not bool(api_key),
+        "needs_prompt": not bool(api_key),
     }
 
 
@@ -769,20 +1117,7 @@ async def api_set_gemini_key(req: GeminiKeyRequest):
     else:
         env_path.write_text(f'GEMINI_API_KEY="{api_key}"\n', encoding="utf-8")
 
-    if req.device_id and req.device_id.strip():
-        database.register_device(req.device_id.strip())
-
     return {"status": "ok", "configured": True}
-
-
-@app.post("/api/config/device-ack")
-async def api_ack_device(req: DeviceAckRequest):
-    """Marks a device_id as having completed the first-open Gemini API key prompt."""
-    device_id = (req.device_id or "").strip()
-    if not device_id:
-        raise HTTPException(status_code=400, detail="device_id cannot be empty.")
-    database.register_device(device_id)
-    return {"status": "ok", "device_id": device_id}
 
 
 @app.delete("/api/config/gemini-key")
