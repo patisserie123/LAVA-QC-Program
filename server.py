@@ -33,11 +33,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import audit_service
-from audit_service import OUTPUT_DIR, run_full_audit, test_single_tag
+from audit_service import OUTPUT_DIR, run_full_audit, test_single_tag, test_tag_list
+from catalog import OFFICIAL_SERIES
 from config import (
     JOB_HEARTBEAT_INTERVAL_SECONDS,
     JOB_LEASE_SECONDS,
-    SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+    SYNTHETIC_TAG_AUDIT_CAMPAIGN_ID,
 )
 import database
 from parser import ExcelFormatError, list_excel_worksheets, parse_excel_media_plan, validate_excel_format
@@ -90,10 +91,21 @@ if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-class TestTagRequest(BaseModel):
+class TestTagItem(BaseModel):
     tag_html: str
     declared_dimension: Optional[str] = None
     target_model: str = "Ranger"
+    target_series: Optional[str] = "No Serie"
+    campaign_type: str = "RAQ"
+
+
+class TestTagRequest(BaseModel):
+    tags: Optional[list[TestTagItem]] = None
+    # Legacy single-tag fallback fields for backward compatibility
+    tag_html: Optional[str] = None
+    declared_dimension: Optional[str] = None
+    target_model: str = "Ranger"
+    target_series: Optional[str] = "No Serie"
     campaign_type: str = "RAQ"
     ocr_backend: str = "auto"
 
@@ -150,30 +162,85 @@ async def _heartbeat_loop(job_id: str, fencing_token: int, stop_event: asyncio.E
             database.renew_job_heartbeat(job_id, fencing_token, lease_seconds=JOB_LEASE_SECONDS)
 
 
+@app.get("/api/catalog/series")
+async def api_get_series():
+    """Returns the prioritized list of official Ford series."""
+    return {"series": OFFICIAL_SERIES}
+
+
 @app.post("/api/test-tag")
 async def api_test_single_tag(req: TestTagRequest):
-    """Starts an in-memory single tag check job and returns 202 Accepted (or 409 Conflict)."""
-    if not req.tag_html or not req.tag_html.strip():
-        raise HTTPException(status_code=400, detail="Tag HTML string is required.")
+    """Starts an in-memory single or multi-tag check job and returns 202 Accepted (or 409 Conflict)."""
+    tag_items: list[dict[str, Any]] = []
+    if req.tags and len(req.tags) > 0:
+        for item in req.tags:
+            if item.tag_html and item.tag_html.strip():
+                tag_items.append({
+                    "tag_html": item.tag_html.strip(),
+                    "declared_dimension": item.declared_dimension,
+                    "target_model": item.target_model or "Ranger",
+                    "target_series": item.target_series or "No Serie",
+                    "campaign_type": item.campaign_type or "RAQ",
+                })
+    elif req.tag_html and req.tag_html.strip():
+        tag_items.append({
+            "tag_html": req.tag_html.strip(),
+            "declared_dimension": req.declared_dimension,
+            "target_model": req.target_model or "Ranger",
+            "target_series": req.target_series or "No Serie",
+            "campaign_type": req.campaign_type or "RAQ",
+        })
+
+    if not tag_items:
+        raise HTTPException(status_code=400, detail="At least one Tag HTML string is required.")
+
+    total_tags = len(tag_items)
+    primary_model = tag_items[0]["target_model"]
+    primary_type = tag_items[0]["campaign_type"]
+
+    # Group tags by (target_model, campaign_type) permutation in first-seen order
+    grouped_tags: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in tag_items:
+        key = (item["target_model"], item["campaign_type"])
+        grouped_tags.setdefault(key, []).append(item)
+
+    campaigns_meta: list[dict[str, Any]] = []
+    campaign_groups: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for idx, ((model, ctype), group_tags) in enumerate(grouped_tags.items()):
+        camp_id = SYNTHETIC_TAG_AUDIT_CAMPAIGN_ID - idx
+        if total_tags == 1:
+            camp_name = f"Single Tag Test ({model} | {ctype})"
+        else:
+            camp_name = f"Multi-Tag Test ({model} | {ctype} | {len(group_tags)} Tag{'s' if len(group_tags) != 1 else ''})"
+        series_counts: dict[str, int] = {}
+        for t in group_tags:
+            s = (t.get("target_series") or "").strip()
+            s_norm = "No Series" if (not s or s == "No Serie") else s
+            series_counts[s_norm] = series_counts.get(s_norm, 0) + 1
+
+        camp_meta = {
+            "campaign_id": camp_id,
+            "campaign_name": camp_name,
+            "target_model": model,
+            "campaign_type": ctype,
+            "check_id": 1,
+            "total_placements": len(group_tags),
+            "series_counts": series_counts,
+            "in_memory": True,
+        }
+        campaigns_meta.append(camp_meta)
+        campaign_groups.append((camp_meta, group_tags))
 
     database.init_db()
     job_id = str(uuid.uuid4())
-    campaigns_meta = [{
-        "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
-        "campaign_name": "Single Tag Test",
-        "target_model": req.target_model,
-        "campaign_type": req.campaign_type,
-        "check_id": 1,
-        "total_placements": 1,
-    }]
     acquired, fencing_token, active_job_id = database.acquire_job_lock(
         job_id=job_id,
-        job_type="SINGLE_TAG",
+        job_type="TAG_AUDIT",
         instance_id=INSTANCE_ID,
-        total_placements=1,
+        total_placements=total_tags,
         metadata={
-            "target_model": req.target_model,
-            "campaign_type": req.campaign_type,
+            "target_model": primary_model,
+            "campaign_type": primary_type,
             "campaigns": campaigns_meta,
         },
         lease_seconds=JOB_LEASE_SECONDS,
@@ -196,97 +263,193 @@ async def api_test_single_tag(req: TestTagRequest):
         hb_task = asyncio.create_task(_heartbeat_loop(job_id, fencing_token, stop_hb))
         try:
             _emit_job_event(job_id, "start", {
-                "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
-                "campaign_name": "Single Tag Test",
-                "target_model": req.target_model,
-                "campaign_type": req.campaign_type,
+                "campaign_id": campaigns_meta[0]["campaign_id"],
+                "campaign_name": campaigns_meta[0]["campaign_name"],
+                "target_model": primary_model,
+                "campaign_type": primary_type,
                 "check_id": 1,
-                "total_campaigns": 1,
-                "total_placements": 1,
+                "total_campaigns": len(campaign_groups),
+                "total_placements": total_tags,
                 "campaigns": campaigns_meta,
             })
-            _emit_job_event(job_id, "campaign_start", campaigns_meta[0])
 
-            tag_task = asyncio.create_task(
-                test_single_tag(
-                    tag_html=req.tag_html,
-                    declared_dim=req.declared_dimension,
-                    target_model=req.target_model,
-                    campaign_type=req.campaign_type,
-                    ocr_backend=req.ocr_backend,
-                )
-            )
+            running_offset = 0
+            completed_count = 0
+            group_verdicts: list[str] = []
 
-            async def _cancel_watcher():
-                while not tag_task.done():
-                    if cancel_event.is_set() or database.is_cancel_requested(job_id):
-                        cancel_event.set()
-                        database.update_job_status(job_id, fencing_token, "CANCELLING")
-                        tag_task.cancel()
-                        return
+            for group_idx, (camp_meta, group_tags) in enumerate(campaign_groups):
+                camp_id = camp_meta["campaign_id"]
+                camp_name = camp_meta["campaign_name"]
+
+                if cancel_event.is_set() or database.is_cancel_requested(job_id):
+                    cancel_event.set()
+                    database.update_job_status(job_id, fencing_token, "CANCELLING")
+                    remaining_groups = campaign_groups[group_idx:]
+                    remaining_tags = sum(len(gt) for _, gt in remaining_groups)
+                    remaining_cids = ", ".join(str(cm["campaign_id"]) for cm, _ in remaining_groups)
+                    unrun_summary = f"Check was Cancelled. Remaining {remaining_tags} placement tags in campaign(s) {remaining_cids} were not run."
+                    database.update_job_status(
+                        job_id,
+                        fencing_token,
+                        "CANCELLED",
+                        verdict="CANCELLED",
+                        metadata={"unrun_summary": unrun_summary, "campaigns": campaigns_meta},
+                    )
+                    _emit_job_event(job_id, "cancelled", {
+                        "campaign_id": camp_id,
+                        "check_id": 1,
+                        "verdict": "CANCELLED",
+                        "total": total_tags,
+                        "completed": completed_count,
+                        "unrun_summary": unrun_summary,
+                    })
+                    return
+
+                _emit_job_event(job_id, "campaign_start", camp_meta)
+
+                async def _run_group():
+                    if total_tags == 1:
+                        single = await test_single_tag(
+                            tag_html=group_tags[0]["tag_html"],
+                            declared_dim=group_tags[0]["declared_dimension"],
+                            target_model=group_tags[0]["target_model"],
+                            target_series=group_tags[0]["target_series"],
+                            campaign_type=group_tags[0]["campaign_type"],
+                            ocr_backend=req.ocr_backend,
+                        )
+                        return {
+                            "verdict": single.get("verdict", "FAIL"),
+                            "total": 1,
+                            "results": [single],
+                            "summary_markdown": single.get("summary_markdown", ""),
+                            "report_json": None,
+                        }
+                    return await test_tag_list(
+                        tags=group_tags,
+                        ocr_backend=req.ocr_backend,
+                        campaign_id=camp_id,
+                        campaign_name=camp_name,
+                        clean_base_preview=(group_idx == 0),
+                        tag_offset=running_offset,
+                        is_multi_tag=True,
+                    )
+
+                tag_task = asyncio.create_task(_run_group())
+
+                async def _cancel_watcher():
+                    while not tag_task.done():
+                        if cancel_event.is_set() or database.is_cancel_requested(job_id):
+                            cancel_event.set()
+                            database.update_job_status(job_id, fencing_token, "CANCELLING")
+                            tag_task.cancel()
+                            return
+                        try:
+                            await asyncio.wait_for(cancel_event.wait(), timeout=0.25)
+                        except asyncio.TimeoutError:
+                            pass
+
+                watcher = asyncio.create_task(_cancel_watcher())
+                try:
+                    batch = await tag_task
+                except asyncio.CancelledError:
+                    remaining_groups = campaign_groups[group_idx:]
+                    remaining_tags = sum(len(gt) for _, gt in remaining_groups)
+                    remaining_cids = ", ".join(str(cm["campaign_id"]) for cm, _ in remaining_groups)
+                    unrun_summary = f"Check was Cancelled. Remaining {remaining_tags} placement tags in campaign(s) {remaining_cids} were not run."
+                    database.update_job_status(
+                        job_id,
+                        fencing_token,
+                        "CANCELLED",
+                        verdict="CANCELLED",
+                        metadata={"unrun_summary": unrun_summary, "campaigns": campaigns_meta},
+                    )
+                    _emit_job_event(job_id, "cancelled", {
+                        "campaign_id": camp_id,
+                        "check_id": 1,
+                        "verdict": "CANCELLED",
+                        "total": total_tags,
+                        "completed": completed_count,
+                        "unrun_summary": unrun_summary,
+                    })
+                    return
+                finally:
+                    watcher.cancel()
                     try:
-                        await asyncio.wait_for(cancel_event.wait(), timeout=0.25)
-                    except asyncio.TimeoutError:
+                        await watcher
+                    except BaseException:
                         pass
 
-            watcher = asyncio.create_task(_cancel_watcher())
-            try:
-                result = await tag_task
-            except asyncio.CancelledError:
-                unrun_summary = f"Check was Cancelled. Remaining 1 placement tags in campaign {SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID} were not run."
-                database.update_job_status(
-                    job_id,
-                    fencing_token,
-                    "CANCELLED",
-                    verdict="CANCELLED",
-                    metadata={"unrun_summary": unrun_summary},
-                )
-                _emit_job_event(job_id, "cancelled", {
-                    "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
-                    "check_id": 1,
-                    "verdict": "CANCELLED",
-                    "total": 1,
-                    "completed": 0,
-                    "unrun_summary": unrun_summary,
-                })
-                return
-            finally:
-                watcher.cancel()
-                try:
-                    await watcher
-                except BaseException:
-                    pass
+                running_offset += len(group_tags)
 
-            result["campaign_id"] = SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID
-            database.record_job_placement_result(
-                job_id,
-                fencing_token,
-                int(result.get("placement_id", SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID)),
-                SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
-                result,
-            )
-            verdict = result.get("verdict", "FAIL")
+                g_passed = 0
+                g_warning = 0
+                g_failed = 0
+                g_fail_warning = 0
+                for res in batch.get("results", []):
+                    res["campaign_id"] = camp_id
+                    v = res.get("verdict", "FAIL")
+                    if v == "PASS":
+                        g_passed += 1
+                    elif v == "WARNING":
+                        g_warning += 1
+                    elif v == "FAIL_WARNING":
+                        g_fail_warning += 1
+                    else:
+                        g_failed += 1
+                    completed_count += 1
+                    database.record_job_placement_result(
+                        job_id,
+                        fencing_token,
+                        int(res.get("placement_id", camp_id)),
+                        camp_id,
+                        res,
+                    )
+                    _emit_job_event(job_id, "placement_done", res)
+
+                g_verdict = batch.get("verdict", "FAIL")
+                group_verdicts.append(g_verdict)
+                camp_summary_md = batch.get("summary_markdown", "")
+                camp_report_json = batch.get("report_json")
+                camp_meta["summary_markdown"] = camp_summary_md
+                camp_meta["report_json"] = camp_report_json
+
+                _emit_job_event(job_id, "campaign_complete", {
+                    "campaign_id": camp_id,
+                    "check_id": 1,
+                    "verdict": g_verdict,
+                    "total": len(group_tags),
+                    "passed": g_passed,
+                    "warning": g_warning,
+                    "failed": g_failed,
+                    "fail_warning": g_fail_warning,
+                    "summary_markdown": camp_summary_md,
+                    "report_json": camp_report_json,
+                })
+
+            if "FAIL" in group_verdicts:
+                overall_verdict = "FAIL"
+            elif "FAIL_WARNING" in group_verdicts:
+                overall_verdict = "FAIL_WARNING"
+            elif "WARNING" in group_verdicts:
+                overall_verdict = "WARNING"
+            else:
+                overall_verdict = "PASS"
+
             database.update_job_status(
                 job_id,
                 fencing_token,
                 "COMPLETED",
-                verdict=verdict,
+                verdict=overall_verdict,
                 metadata={
-                    "summary_markdown": result.get("summary_markdown", ""),
+                    "summary_markdown": campaigns_meta[0].get("summary_markdown", "") if campaigns_meta else "",
+                    "campaigns": campaigns_meta,
                 },
             )
-            _emit_job_event(job_id, "placement_done", result)
-            _emit_job_event(job_id, "campaign_complete", {
-                "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
-                "check_id": 1,
-                "verdict": verdict,
-                "total": 1,
-            })
             _emit_job_event(job_id, "complete", {
-                "campaign_id": SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID,
+                "campaign_id": campaigns_meta[0]["campaign_id"] if campaigns_meta else SYNTHETIC_TAG_AUDIT_CAMPAIGN_ID,
                 "check_id": 1,
-                "verdict": verdict,
-                "total": 1,
+                "verdict": overall_verdict,
+                "total": total_tags,
             })
         except Exception as e:
             database.update_job_status(job_id, fencing_token, "FAILED", verdict="FAILED")
@@ -838,7 +1001,7 @@ def _extract_active_job_context(active_jobs: list[dict[str, Any]]) -> tuple[set[
     staged_paths: set[Path] = set()
     has_single_tag = False
     for job in active_jobs:
-        if job.get("job_type") == "SINGLE_TAG":
+        if job.get("job_type") == "TAG_AUDIT":
             has_single_tag = True
         meta_raw = job.get("metadata_json")
         if not meta_raw:

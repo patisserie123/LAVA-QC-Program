@@ -56,15 +56,19 @@ document.addEventListener('DOMContentLoaded', () => {
   ocrScopeSelect.addEventListener('change', handleOcrPreferenceChange);
 
   // Single Tag Elements
-  const singleTagInput = document.getElementById('single-tag-input');
-  const tagDimInput = document.getElementById('tag-dim-input');
-  const tagModelInput = document.getElementById('tag-model-input');
-  const tagTypeInput = document.getElementById('tag-type-input');
+  const singleTagContainer = document.getElementById('single-tag-container');
+  const btnAddTag = document.getElementById('btn-add-tag');
   const btnTestTag = document.getElementById('btn-test-tag');
   const tagTestProgress = document.getElementById('tag-test-progress');
   const tagTestStatus = document.getElementById('tag-test-status');
   const tagTestPct = document.getElementById('tag-test-pct');
   const tagTestProgressFill = document.getElementById('tag-test-progress-fill');
+  let officialSeriesList = [
+    'No Serie', 'XLS', 'Wildtrak', 'Raptor', 'Platinum+', 'Trend',
+    'New KV', 'Premium 16S', 'Premium 18S', 'Other Variant',
+    'Ambiente', 'Limited', 'Platinum', 'Premium', 'Sport',
+    'Stormtrak', 'Titanium', 'Titanium X', 'XL',
+  ];
 
   // Job Warning / Conflict Modal Elements
   const activeJobWarningModal = document.getElementById('active-job-warning-modal');
@@ -174,6 +178,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let eventSource = null;
   let activeJobId = null;
   let activeJobType = null;
+  let lastDisplayedJobId = null;
+  const DISMISSED_LIVE_JOB_STORAGE_KEY = 'dismissedLiveJobId';
   let singleTagProgressTimer = null;
   let auditStats = { total: 0, completed: 0, passed: 0, warning: 0, failed: 0, fail_warning: 0 };
   let ocrErrorPopupShownForRun = false;
@@ -211,6 +217,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (verdict === 'WARNING') return 'warning';
     if (verdict === 'FAIL_WARNING') return 'fail-warning';
     if (verdict === 'CANCELLED') return 'cancelled';
+    if (verdict === 'PENDING') return 'pending';
     return 'fail';
   }
 
@@ -219,6 +226,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (verdict === 'WARNING') return '⚠️ WARNING';
     if (verdict === 'FAIL_WARNING') return '❌ FAIL ⚠️';
     if (verdict === 'CANCELLED') return '🚫 CANCELLED';
+    if (verdict === 'PENDING') return 'PENDING';
     if (verdict === 'SERVER_LOST') return '❌ FAIL (SERVER LOST)';
     return '❌ FAIL';
   }
@@ -258,7 +266,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (btnConfirmCancelAndRun) {
       btnConfirmCancelAndRun.disabled = false;
-      btnConfirmCancelAndRun.textContent = targetType === 'SINGLE_TAG'
+      btnConfirmCancelAndRun.textContent = targetType === 'TAG_AUDIT'
         ? 'Cancel Current Check & Run Tag Test'
         : 'Cancel Current Check & Run Audit';
     }
@@ -266,7 +274,7 @@ document.addEventListener('DOMContentLoaded', () => {
       btnKeepCurrentAudit.disabled = false;
     }
     if (activeJobWarningText) {
-      if (targetType === 'SINGLE_TAG') {
+      if (targetType === 'TAG_AUDIT') {
         activeJobWarningText.textContent =
           'An audit is currently running. Starting this single-tag test will cancel the active check and run the tag test instead.';
       } else {
@@ -646,6 +654,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       const jobId = data.job_id;
       activeJobId = jobId;
+      lastDisplayedJobId = jobId;
+      try { localStorage.removeItem(DISMISSED_LIVE_JOB_STORAGE_KEY); } catch (_) {}
       activeJobType = 'EXCEL';
 
       // Reset Live Results view
@@ -699,6 +709,122 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     auditStats = { total: 0, completed: 0, passed: 0, warning: 0, failed: 0, fail_warning: 0 };
     ocrErrorPopupShownForRun = false;
+  }
+
+  function wipeLiveScreen(dismissedJobId = null) {
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    if (singleTagProgressTimer) {
+      clearInterval(singleTagProgressTimer);
+      singleTagProgressTimer = null;
+    }
+    const tagTestProgressEl = document.getElementById('tag-test-progress');
+    if (tagTestProgressEl) tagTestProgressEl.style.display = 'none';
+
+    resetLiveResults();
+    activeJobId = null;
+    activeJobType = null;
+    lastDisplayedJobId = null;
+    setJobControlsRunning(false);
+    if (liveSection) liveSection.style.display = 'none';
+
+    if (dismissedJobId) {
+      try { localStorage.setItem(DISMISSED_LIVE_JOB_STORAGE_KEY, dismissedJobId); } catch (_) {}
+    }
+  }
+
+  // Wipe Live Screen button & warning modal
+  const btnWipeLiveScreen = document.getElementById('btn-wipe-live-screen');
+  const wipeLiveWarningModal = document.getElementById('wipe-live-warning-modal');
+  const btnCloseWipeLiveModal = document.getElementById('btn-close-wipe-live-modal');
+  const btnKeepLiveAudit = document.getElementById('btn-keep-live-audit');
+  const btnConfirmWipeLive = document.getElementById('btn-confirm-wipe-live');
+  const wipeLiveWarningStatus = document.getElementById('wipe-live-warning-status');
+
+  function openWipeLiveWarningModal() {
+    if (!wipeLiveWarningModal) return;
+    if (wipeLiveWarningStatus) {
+      wipeLiveWarningStatus.style.display = 'none';
+      wipeLiveWarningStatus.textContent = '';
+    }
+    if (btnConfirmWipeLive) {
+      btnConfirmWipeLive.disabled = false;
+      btnConfirmWipeLive.textContent = 'Cancel Check & Wipe Screen';
+    }
+    if (btnKeepLiveAudit) btnKeepLiveAudit.disabled = false;
+    wipeLiveWarningModal.style.display = 'flex';
+  }
+
+  function closeWipeLiveWarningModal() {
+    if (wipeLiveWarningModal) wipeLiveWarningModal.style.display = 'none';
+  }
+
+  if (btnWipeLiveScreen) {
+    btnWipeLiveScreen.addEventListener('click', () => {
+      if (activeJobId) {
+        openWipeLiveWarningModal();
+      } else {
+        wipeLiveScreen(lastDisplayedJobId);
+      }
+    });
+  }
+
+  if (btnCloseWipeLiveModal) btnCloseWipeLiveModal.addEventListener('click', closeWipeLiveWarningModal);
+  if (btnKeepLiveAudit) btnKeepLiveAudit.addEventListener('click', closeWipeLiveWarningModal);
+  if (wipeLiveWarningModal) {
+    wipeLiveWarningModal.addEventListener('click', (e) => {
+      if (e.target === wipeLiveWarningModal) closeWipeLiveWarningModal();
+    });
+  }
+
+  if (btnConfirmWipeLive) {
+    btnConfirmWipeLive.addEventListener('click', async () => {
+      const jobToCancel = activeJobId;
+      if (!jobToCancel) {
+        closeWipeLiveWarningModal();
+        wipeLiveScreen(lastDisplayedJobId);
+        return;
+      }
+
+      if (wipeLiveWarningStatus) {
+        wipeLiveWarningStatus.textContent = 'Cancelling active check...';
+        wipeLiveWarningStatus.style.display = 'block';
+      }
+      btnConfirmWipeLive.disabled = true;
+      btnConfirmWipeLive.textContent = 'Cancelling...';
+      if (btnKeepLiveAudit) btnKeepLiveAudit.disabled = true;
+
+      try {
+        await fetch(`/api/jobs/${encodeURIComponent(jobToCancel)}/cancel`, { method: 'POST' });
+
+        const maxAttempts = 25;
+        for (let i = 0; i < maxAttempts; i++) {
+          await new Promise((r) => setTimeout(r, 200));
+          const res = await fetch('/api/jobs/current');
+          if (res.ok) {
+            const current = await res.json();
+            if (!current || !current.job_id || !['RUNNING', 'CANCEL_REQUESTED', 'CANCELLING'].includes(current.status)) {
+              break;
+            }
+          }
+        }
+
+        closeWipeLiveWarningModal();
+        wipeLiveScreen(jobToCancel);
+        loadCampaignsTree();
+      } catch (err) {
+        console.error('Failed to cancel active check:', err);
+        if (wipeLiveWarningStatus) {
+          wipeLiveWarningStatus.textContent = `Error cancelling: ${err.message}`;
+          wipeLiveWarningStatus.style.display = 'block';
+        }
+        btnConfirmWipeLive.disabled = false;
+        btnConfirmWipeLive.textContent = 'Retry Cancel & Wipe';
+        if (btnKeepLiveAudit) btnKeepLiveAudit.disabled = false;
+      }
+    });
   }
 
   function detectOcrFailure(p) {
@@ -1013,8 +1139,8 @@ document.addEventListener('DOMContentLoaded', () => {
     titleWrap.appendChild(countPill);
 
     const verdictBadge = document.createElement('span');
-    verdictBadge.className = 'verdict-badge pass';
-    verdictBadge.textContent = 'PASS';
+    verdictBadge.className = 'verdict-badge pending';
+    verdictBadge.textContent = 'PENDING';
 
     header.appendChild(titleWrap);
     header.appendChild(verdictBadge);
@@ -1067,16 +1193,20 @@ document.addEventListener('DOMContentLoaded', () => {
     const tagLabel = group.totalExpected !== null ? group.totalExpected : group.count;
     group.countPill.textContent = `${tagLabel} tag${tagLabel === 1 ? '' : 's'}`;
 
-    let hasFail = false;
-    let hasWarn = false;
-    for (const item of group.placements) {
-      if (item.verdict === 'FAIL' || item.verdict === 'FAIL_WARNING') hasFail = true;
-      if (item.verdict === 'WARNING' || item.verdict === 'FAIL_WARNING') hasWarn = true;
+    const isSeriesComplete = group.totalExpected === null || group.count >= group.totalExpected;
+    let seriesVerdict = 'PENDING';
+    if (isSeriesComplete) {
+      let hasFail = false;
+      let hasWarn = false;
+      for (const item of group.placements) {
+        if (item.verdict === 'FAIL' || item.verdict === 'FAIL_WARNING') hasFail = true;
+        if (item.verdict === 'WARNING' || item.verdict === 'FAIL_WARNING') hasWarn = true;
+      }
+      seriesVerdict = 'PASS';
+      if (hasFail && hasWarn) seriesVerdict = 'FAIL_WARNING';
+      else if (hasFail) seriesVerdict = 'FAIL';
+      else if (hasWarn) seriesVerdict = 'WARNING';
     }
-    let seriesVerdict = 'PASS';
-    if (hasFail && hasWarn) seriesVerdict = 'FAIL_WARNING';
-    else if (hasFail) seriesVerdict = 'FAIL';
-    else if (hasWarn) seriesVerdict = 'WARNING';
 
     group.verdictBadge.className = `verdict-badge ${getVerdictBadgeClass(seriesVerdict)}`;
     group.verdictBadge.textContent = getVerdictBadgeLabel(seriesVerdict);
@@ -1204,9 +1334,11 @@ document.addEventListener('DOMContentLoaded', () => {
     eventSource.addEventListener('start', (e) => {
       const data = JSON.parse(e.data);
       const totalCamps = data.total_campaigns || 1;
-      if (activeJobType === 'SINGLE_TAG' || data.campaign_id === 99999999) {
-        liveRunTitle.textContent = 'Single Tag Audit Result (In-Memory)';
-        liveRunSubtitle.textContent = `Model: ${data.target_model} | Type: ${data.campaign_type}`;
+      if (activeJobType === 'TAG_AUDIT' || data.campaign_id === 99999999) {
+        liveRunTitle.textContent = 'Tag Audit Result (In-Memory)';
+        liveRunSubtitle.textContent = totalCamps > 1
+          ? `${totalCamps} Campaigns | ${data.total_placements} Tags`
+          : `Model: ${data.target_model} | Type: ${data.campaign_type}`;
       } else {
         liveRunTitle.textContent = `Live Audit Results (${totalCamps} Campaign${totalCamps > 1 ? 's' : ''})`;
         liveRunSubtitle.textContent = `Total Placements: ${data.total_placements}`;
@@ -1225,7 +1357,7 @@ document.addEventListener('DOMContentLoaded', () => {
           }];
       for (const camp of camps) {
         if (!liveCampaignStates[camp.campaign_id]) {
-          createLiveCampaignCard(camp, { expanded: activeJobType === 'SINGLE_TAG' });
+          createLiveCampaignCard(camp, { expanded: activeJobType === 'TAG_AUDIT' });
         }
       }
     });
@@ -1234,7 +1366,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = JSON.parse(e.data);
       let state = liveCampaignStates[data.campaign_id];
       if (!state) {
-        state = createLiveCampaignCard(data, { expanded: activeJobType === 'SINGLE_TAG' });
+        state = createLiveCampaignCard(data, { expanded: activeJobType === 'TAG_AUDIT' });
       } else if (data.series_counts) {
         for (const [sName, sTotal] of Object.entries(data.series_counts)) {
           const group = getOrCreateSeriesGroup(state.seriesContainer, state.seriesMap, sName);
@@ -1247,14 +1379,14 @@ document.addEventListener('DOMContentLoaded', () => {
         state.badgeEl.className = 'verdict-badge pending';
         state.badgeEl.textContent = 'RUNNING';
       }
-      if (activeJobType !== 'SINGLE_TAG') {
+      if (activeJobType !== 'TAG_AUDIT') {
         liveRunSubtitle.textContent = `Running Campaign ${data.campaign_id} (${data.target_model} | ${data.campaign_type} | Check #${data.check_id})`;
       }
     });
 
     eventSource.addEventListener('placement_done', (e) => {
       const p = JSON.parse(e.data);
-      if (document.getElementById(`row-${p.placement_id}`)) {
+      if (document.getElementById(`row-${p.campaign_id}-${p.placement_id}`)) {
         return;
       }
       auditStats.completed += 1;
@@ -1293,6 +1425,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!state) return;
 
       state.check_id = data.check_id || state.check_id;
+      if (data.summary_markdown) state.summary_markdown = data.summary_markdown;
+      if (data.report_json) state.report_json = data.report_json;
       if (state.badgeEl) {
         state.badgeEl.className = `verdict-badge ${getVerdictBadgeClass(data.verdict)}`;
         state.badgeEl.textContent = getVerdictBadgeLabel(data.verdict);
@@ -1301,10 +1435,11 @@ document.addEventListener('DOMContentLoaded', () => {
         state.btnOpen.style.display = 'inline-flex';
         state.btnOpen.onclick = (ev) => {
           ev.stopPropagation();
-          if (data.campaign_id === 99999999 && currentSummaryMd) {
-            currentSummaryFilename = 'summary_single_tag.md';
+          const md = state.summary_markdown || currentSummaryMd;
+          if ((state.in_memory || activeJobType === 'TAG_AUDIT') && md) {
+            currentSummaryFilename = `summary_campaign${data.campaign_id}.md`;
             modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
-            modalSummaryContent.textContent = currentSummaryMd;
+            modalSummaryContent.textContent = md;
             modalSummary.style.display = 'flex';
           } else {
             viewPastCheck(data.campaign_id, state.check_id);
@@ -1315,12 +1450,13 @@ document.addEventListener('DOMContentLoaded', () => {
         state.btnDownload.style.display = 'inline-flex';
         state.btnDownload.onclick = (ev) => {
           ev.stopPropagation();
-          if (data.campaign_id === 99999999 && currentReportJson) {
-            const blob = new Blob([JSON.stringify(currentReportJson, null, 2)], { type: 'application/json' });
+          const rj = state.report_json || currentReportJson;
+          if ((state.in_memory || activeJobType === 'TAG_AUDIT') && rj) {
+            const blob = new Blob([JSON.stringify(rj, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = 'report_single_tag.json';
+            a.download = `report_campaign${data.campaign_id}.json`;
             a.click();
             URL.revokeObjectURL(url);
           } else {
@@ -1337,7 +1473,7 @@ document.addEventListener('DOMContentLoaded', () => {
         clearInterval(singleTagProgressTimer);
         singleTagProgressTimer = null;
       }
-      if (activeJobType === 'SINGLE_TAG' && tagTestProgress) {
+      if (activeJobType === 'TAG_AUDIT' && tagTestProgress) {
         tagTestPct.textContent = '100%';
         tagTestProgressFill.style.width = '100%';
         tagTestStatus.textContent = 'Test completed!';
@@ -1358,12 +1494,27 @@ document.addEventListener('DOMContentLoaded', () => {
         clearInterval(singleTagProgressTimer);
         singleTagProgressTimer = null;
       }
-      if (activeJobType === 'SINGLE_TAG' && tagTestProgress) {
+      if (activeJobType === 'TAG_AUDIT' && tagTestProgress) {
         tagTestStatus.textContent = 'Test cancelled.';
       }
 
       liveVerdictBadge.className = 'verdict-badge cancelled';
       liveVerdictBadge.textContent = '🚫 CANCELLED';
+
+      for (const state of Object.values(liveCampaignStates)) {
+        if (state.badgeEl && (state.badgeEl.textContent === 'PENDING' || state.badgeEl.textContent === 'RUNNING')) {
+          state.badgeEl.className = 'verdict-badge cancelled';
+          state.badgeEl.textContent = '🚫 CANCELLED';
+        }
+        if (state.seriesMap) {
+          for (const group of Object.values(state.seriesMap)) {
+            if (group.totalExpected !== null && group.count < group.totalExpected && group.verdictBadge) {
+              group.verdictBadge.className = 'verdict-badge cancelled';
+              group.verdictBadge.textContent = '🚫 CANCELLED';
+            }
+          }
+        }
+      }
 
       if (cancelStatusNotice && data.unrun_summary) {
         cancelStatusNotice.textContent = data.unrun_summary;
@@ -1399,7 +1550,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!targetTbody) return;
     const tr = document.createElement('tr');
     if (targetTbody.closest('.live-campaign-card')) {
-      tr.id = `row-${p.placement_id}`;
+      tr.id = `row-${p.campaign_id}-${p.placement_id}`;
     }
 
     const isPass = p.verdict === 'PASS';
@@ -1482,24 +1633,173 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ─────────────────────────────────────────────────────────────
-  // 3. SINGLE TAG TESTER (IN-MEMORY)
+  // 3. SINGLE TAG TESTER (IN-MEMORY, MULTI-TAG)
   // ─────────────────────────────────────────────────────────────
 
-  // Auto-detect dimension from tag input
-  singleTagInput.addEventListener('input', () => {
-    const val = singleTagInput.value;
-    const w = val.match(/width:\s*(\d+)px/i);
-    const h = val.match(/height:\s*(\d+)px/i);
-    if (w && h) {
-      tagDimInput.value = `${w[1]}x${h[1]}`;
+  function populateSeriesSelect(selectEl, selectedValue = 'No Serie') {
+    if (!selectEl) return;
+    selectEl.innerHTML = '';
+    for (const s of officialSeriesList) {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      if (s === selectedValue) opt.selected = true;
+      selectEl.appendChild(opt);
     }
-  });
+    if (selectedValue && Array.from(selectEl.options).some(o => o.value === selectedValue)) {
+      selectEl.value = selectedValue;
+    } else {
+      selectEl.value = 'No Serie';
+    }
+  }
+
+  async function loadOfficialSeries() {
+    try {
+      const res = await fetch('/api/catalog/series');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.series) && data.series.length > 0) {
+          officialSeriesList = data.series;
+        }
+      }
+    } catch (e) {
+      console.warn('Could not load series catalog, using fallback list:', e);
+    }
+    if (singleTagContainer) {
+      singleTagContainer.querySelectorAll('.tag-series-input').forEach(sel => {
+        const cur = sel.value || 'No Serie';
+        populateSeriesSelect(sel, cur);
+      });
+    }
+  }
+
+  function refreshTagBlocks() {
+    if (!singleTagContainer) return;
+    const blocks = Array.from(singleTagContainer.querySelectorAll('.single-tag-block'));
+    const showRemove = blocks.length > 1;
+    blocks.forEach((block, idx) => {
+      block.dataset.tagIndex = String(idx);
+      const titleEl = block.querySelector('.tag-block-title');
+      if (titleEl) titleEl.textContent = `Tag #${idx + 1}`;
+      const removeBtn = block.querySelector('.btn-remove-tag');
+      if (removeBtn) removeBtn.style.display = showRemove ? 'inline-block' : 'none';
+    });
+    if (blocks.length > 0 && btnTestTag) {
+      const lastBlock = blocks[blocks.length - 1];
+      const slot = lastBlock.querySelector('.test-button-slot');
+      if (slot && btnTestTag.parentElement !== slot) {
+        slot.appendChild(btnTestTag);
+      }
+    }
+  }
+
+  function bindTagBlockEvents(block) {
+    const textarea = block.querySelector('.single-tag-input');
+    const dimInput = block.querySelector('.tag-dim-input');
+    if (textarea && dimInput) {
+      textarea.addEventListener('input', () => {
+        const val = textarea.value;
+        const w = val.match(/width:\s*(\d+)px/i);
+        const h = val.match(/height:\s*(\d+)px/i);
+        if (w && h) {
+          dimInput.value = `${w[1]}x${h[1]}`;
+        }
+      });
+    }
+    const removeBtn = block.querySelector('.btn-remove-tag');
+    if (removeBtn) {
+      removeBtn.addEventListener('click', () => {
+        const blocks = singleTagContainer.querySelectorAll('.single-tag-block');
+        if (blocks.length <= 1) return;
+        block.remove();
+        refreshTagBlocks();
+      });
+    }
+  }
+
+  if (singleTagContainer) {
+    singleTagContainer.querySelectorAll('.single-tag-block').forEach((block) => {
+      populateSeriesSelect(block.querySelector('.tag-series-input'), 'No Serie');
+      bindTagBlockEvents(block);
+    });
+    refreshTagBlocks();
+    loadOfficialSeries();
+  }
+
+  if (btnAddTag && singleTagContainer) {
+    btnAddTag.addEventListener('click', () => {
+      const blocks = Array.from(singleTagContainer.querySelectorAll('.single-tag-block'));
+      const lastBlock = blocks[blocks.length - 1];
+      const prevModel = lastBlock?.querySelector('.tag-model-input')?.value || 'Ranger';
+      const prevSeries = lastBlock?.querySelector('.tag-series-input')?.value || 'No Serie';
+      const prevType = lastBlock?.querySelector('.tag-type-input')?.value || 'RAQ';
+
+      const newBlock = document.createElement('div');
+      newBlock.className = 'single-tag-block';
+      newBlock.innerHTML = `
+        <div class="tag-block-header">
+          <span class="tag-block-title">Tag #${blocks.length + 1}</span>
+          <button type="button" class="btn-remove-tag" title="Delete Tag Block">&times;</button>
+        </div>
+        <textarea class="single-tag-input" rows="2" placeholder="Paste &lt;ins class='dcmads' style='width:300px;height:250px' ...&gt;&lt;script src='...'&gt;&lt;/script&gt;&lt;/ins&gt; tag here..."></textarea>
+        <div class="tag-form-options">
+          <div class="option-field">
+            <label>Dimension:</label>
+            <input type="text" class="tag-dim-input" value="" placeholder="Auto (analysed from tag)">
+          </div>
+          <div class="option-field">
+            <label>Target Model:</label>
+            <select class="tag-model-input">
+              <option value="Ranger">Ranger</option>
+              <option value="Everest">Everest</option>
+              <option value="Territory">Territory</option>
+              <option value="Transit">Transit</option>
+              <option value="Explorer">Explorer</option>
+            </select>
+          </div>
+          <div class="option-field">
+            <label>Series:</label>
+            <select class="tag-series-input"></select>
+          </div>
+          <div class="option-field">
+            <label>Type:</label>
+            <select class="tag-type-input">
+              <option value="RAQ">RAQ (Request a Quote)</option>
+              <option value="TD">TD (Test Drive)</option>
+            </select>
+          </div>
+          <div class="test-button-slot"></div>
+        </div>
+      `;
+
+      newBlock.querySelector('.tag-model-input').value = prevModel;
+      populateSeriesSelect(newBlock.querySelector('.tag-series-input'), prevSeries);
+      newBlock.querySelector('.tag-type-input').value = prevType;
+
+      singleTagContainer.appendChild(newBlock);
+      bindTagBlockEvents(newBlock);
+      refreshTagBlocks();
+    });
+  }
+
+  function collectTagBlocksPayload() {
+    const blocks = Array.from(singleTagContainer.querySelectorAll('.single-tag-block'));
+    return blocks.map((block) => ({
+      tag_html: block.querySelector('.single-tag-input').value.trim(),
+      declared_dimension: block.querySelector('.tag-dim-input').value.trim() || null,
+      target_model: block.querySelector('.tag-model-input').value,
+      target_series: block.querySelector('.tag-series-input').value,
+      campaign_type: block.querySelector('.tag-type-input').value,
+    }));
+  }
 
   async function executeTestTag() {
-    const tagHtml = singleTagInput.value.trim();
-    if (!tagHtml) {
-      alert('Please paste a DCM JavaScript tag first.');
-      return;
+    const tagsPayload = collectTagBlocksPayload();
+    for (let i = 0; i < tagsPayload.length; i++) {
+      if (!tagsPayload[i].tag_html) {
+        alert(`Please paste a DCM JavaScript tag in Tag #${i + 1}.`);
+        return;
+      }
     }
 
     // Show percentage progress indicator
@@ -1528,10 +1828,7 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          tag_html: tagHtml,
-          declared_dimension: tagDimInput.value.trim() || null,
-          target_model: tagModelInput.value,
-          campaign_type: tagTypeInput.value,
+          tags: tagsPayload,
           ocr_backend: ocrBackendSelect.value,
         }),
       });
@@ -1542,12 +1839,20 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       activeJobId = data.job_id;
-      activeJobType = 'SINGLE_TAG';
+      lastDisplayedJobId = data.job_id;
+      try { localStorage.removeItem(DISMISSED_LIVE_JOB_STORAGE_KEY); } catch (_) {}
+      activeJobType = 'TAG_AUDIT';
 
       resetLiveResults();
-      setJobControlsRunning(true, 'SINGLE_TAG', 'RUNNING');
-      liveRunTitle.textContent = 'Single Tag Audit Result (In-Memory)';
-      liveRunSubtitle.textContent = `Model: ${tagModelInput.value} | Type: ${tagTypeInput.value}`;
+      setJobControlsRunning(true, 'TAG_AUDIT', 'RUNNING');
+      liveRunTitle.textContent = 'Tag Audit Result (In-Memory)';
+      const first = tagsPayload[0];
+      const seriesSummary = first.target_series && first.target_series !== 'No Serie'
+        ? ` | Series: ${first.target_series}`
+        : '';
+      liveRunSubtitle.textContent = tagsPayload.length > 1
+        ? `${tagsPayload.length} tags queued | Primary Model: ${first.target_model}${seriesSummary} | Type: ${first.campaign_type}`
+        : `Model: ${first.target_model}${seriesSummary} | Type: ${first.campaign_type}`;
       liveSection.style.display = 'block';
       liveSection.scrollIntoView({ behavior: 'smooth' });
 
@@ -1564,13 +1869,15 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   btnTestTag.addEventListener('click', () => {
-    const tagHtml = singleTagInput.value.trim();
-    if (!tagHtml) {
-      alert('Please paste a DCM JavaScript tag first.');
-      return;
+    const tagsPayload = collectTagBlocksPayload();
+    for (let i = 0; i < tagsPayload.length; i++) {
+      if (!tagsPayload[i].tag_html) {
+        alert(`Please paste a DCM JavaScript tag in Tag #${i + 1}.`);
+        return;
+      }
     }
     if (activeJobId) {
-      showJobWarningModal('SINGLE_TAG', () => executeTestTag());
+      showJobWarningModal('TAG_AUDIT', () => executeTestTag());
     } else {
       executeTestTag();
     }
@@ -1846,15 +2153,25 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!job || !job.job_id) return;
 
       const isActive = ['RUNNING', 'CANCEL_REQUESTED', 'CANCELLING'].includes(job.status);
+      if (!isActive) {
+        try {
+          if (localStorage.getItem(DISMISSED_LIVE_JOB_STORAGE_KEY) === job.job_id) return;
+        } catch (_) {}
+      }
       activeJobId = isActive ? job.job_id : null;
+      lastDisplayedJobId = job.job_id;
       activeJobType = job.job_type;
 
       resetLiveResults();
       liveSection.style.display = 'block';
 
-      if (job.job_type === 'SINGLE_TAG') {
-        liveRunTitle.textContent = 'Single Tag Audit Result (In-Memory)';
-        liveRunSubtitle.textContent = `Model: ${job.target_model || 'Ranger'} | Type: ${job.campaign_type || 'RAQ'}`;
+      if (job.job_type === 'TAG_AUDIT') {
+        const camps = job.campaigns || [];
+        const totalCamps = camps.length || 1;
+        liveRunTitle.textContent = 'Tag Audit Result (In-Memory)';
+        liveRunSubtitle.textContent = totalCamps > 1
+          ? `${totalCamps} Campaigns | ${job.total_placements} Tags`
+          : `Model: ${job.target_model || 'Ranger'} | Type: ${job.campaign_type || 'RAQ'}`;
       } else {
         const camps = job.campaigns || [];
         const totalCamps = camps.length || 1;
@@ -1884,9 +2201,13 @@ document.addEventListener('DOMContentLoaded', () => {
         cancelStatusNotice.style.display = 'block';
       }
 
+      const isTagAudit = job.job_type === 'TAG_AUDIT';
       const camps = job.campaigns || [];
       for (const camp of camps) {
-        const state = createLiveCampaignCard(camp, { expanded: job.job_type === 'SINGLE_TAG' });
+        const state = createLiveCampaignCard(camp, { expanded: isTagAudit });
+        if (camp.in_memory !== undefined) state.in_memory = camp.in_memory;
+        if (camp.summary_markdown) state.summary_markdown = camp.summary_markdown;
+        if (camp.report_json) state.report_json = camp.report_json;
         if (!isActive && state.badgeEl) {
           const cVerdict = camp.verdict || displayVerdict;
           state.badgeEl.className = `verdict-badge ${getVerdictBadgeClass(cVerdict)}`;
@@ -1895,7 +2216,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       for (const p of (job.results || [])) {
-        const cid = p.campaign_id || (job.job_type === 'SINGLE_TAG' ? 99999999 : null);
+        const cid = p.campaign_id || (isTagAudit ? 99999999 : null);
         let state = cid ? liveCampaignStates[cid] : null;
         if (!state && cid) {
           state = createLiveCampaignCard({
@@ -1904,7 +2225,8 @@ document.addEventListener('DOMContentLoaded', () => {
             campaign_type: job.campaign_type || 'Unknown',
             check_id: 1,
             total_placements: job.total_placements || 1,
-          }, { expanded: job.job_type === 'SINGLE_TAG' });
+            in_memory: isTagAudit,
+          }, { expanded: isTagAudit });
         }
         if (state) {
           state.completed += 1;
@@ -1923,30 +2245,41 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (!isActive) {
         for (const state of Object.values(liveCampaignStates)) {
-          if (state.btnOpen && (state.campaign_id !== 99999999 || currentSummaryMd)) {
+          if (job.status === 'CANCELLED' && state.seriesMap) {
+            for (const group of Object.values(state.seriesMap)) {
+              if (group.totalExpected !== null && group.count < group.totalExpected && group.verdictBadge) {
+                group.verdictBadge.className = 'verdict-badge cancelled';
+                group.verdictBadge.textContent = '🚫 CANCELLED';
+              }
+            }
+          }
+          const isInMemory = state.in_memory || isTagAudit;
+          const md = state.summary_markdown || currentSummaryMd;
+          const rj = state.report_json || currentReportJson;
+          if (state.btnOpen && (!isInMemory || md)) {
             state.btnOpen.style.display = 'inline-flex';
             state.btnOpen.onclick = (ev) => {
               ev.stopPropagation();
-              if (state.campaign_id === 99999999 && currentSummaryMd) {
-                currentSummaryFilename = 'summary_single_tag.md';
+              if (isInMemory && md) {
+                currentSummaryFilename = `summary_campaign${state.campaign_id}.md`;
                 modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
-                modalSummaryContent.textContent = currentSummaryMd;
+                modalSummaryContent.textContent = md;
                 modalSummary.style.display = 'flex';
               } else {
                 viewPastCheck(state.campaign_id, state.check_id);
               }
             };
           }
-          if (state.btnDownload && (state.campaign_id !== 99999999 || currentReportJson)) {
+          if (state.btnDownload && (!isInMemory || rj)) {
             state.btnDownload.style.display = 'inline-flex';
             state.btnDownload.onclick = (ev) => {
               ev.stopPropagation();
-              if (state.campaign_id === 99999999 && currentReportJson) {
-                const blob = new Blob([JSON.stringify(currentReportJson, null, 2)], { type: 'application/json' });
+              if (isInMemory && rj) {
+                const blob = new Blob([JSON.stringify(rj, null, 2)], { type: 'application/json' });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = 'report_single_tag.json';
+                a.download = `report_campaign${state.campaign_id}.json`;
                 a.click();
                 URL.revokeObjectURL(url);
               } else {

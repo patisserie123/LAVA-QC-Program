@@ -81,31 +81,49 @@
 
         <!-- SINGLE TAG TESTER -->
         <div class="single-tag-form">
-          <textarea id="single-tag-input" rows="2" placeholder="Paste &lt;ins class='dcmads' style='width:300px;height:250px' ...&gt;&lt;script src='...'&gt;&lt;/script&gt;&lt;/ins&gt; tag here..."></textarea>
-          <div class="tag-form-options">
-            <div class="option-field">
-              <label>Dimension:</label>
-              <input type="text" id="tag-dim-input" value="" placeholder="Auto (analysed from tag)">
+          <div class="single-tag-container" id="single-tag-container">
+            <div class="single-tag-block" data-tag-index="0">
+              <div class="tag-block-header">
+                <span class="tag-block-title">Tag #1</span>
+                <button type="button" class="btn-remove-tag" style="display: none;" title="Delete Tag Block">&times;</button>
+              </div>
+              <textarea class="single-tag-input" rows="2" placeholder="Paste &lt;ins class='dcmads' style='width:300px;height:250px' ...&gt;&lt;script src='...'&gt;&lt;/script&gt;&lt;/ins&gt; tag here..."></textarea>
+              <div class="tag-form-options">
+                <div class="option-field">
+                  <label>Dimension:</label>
+                  <input type="text" class="tag-dim-input" value="" placeholder="Auto (analysed from tag)">
+                </div>
+                <div class="option-field">
+                  <label>Target Model:</label>
+                  <select class="tag-model-input">
+                    <option value="Ranger" selected>Ranger</option>
+                    <option value="Everest">Everest</option>
+                    <option value="Territory">Territory</option>
+                    <option value="Transit">Transit</option>
+                    <option value="Explorer">Explorer</option>
+                  </select>
+                </div>
+                <div class="option-field">
+                  <label>Series:</label>
+                  <select class="tag-series-input">
+                    <option value="No Serie" selected>No Serie</option>
+                  </select>
+                </div>
+                <div class="option-field">
+                  <label>Type:</label>
+                  <select class="tag-type-input">
+                    <option value="RAQ" selected>RAQ (Request a Quote)</option>
+                    <option value="TD">TD (Test Drive)</option>
+                  </select>
+                </div>
+                <div class="test-button-slot">
+                  <button id="btn-test-tag" class="btn btn-secondary">Test Tag (In-Memory)</button>
+                </div>
+              </div>
             </div>
-            <div class="option-field">
-              <label>Target Model:</label>
-              <select id="tag-model-input">
-                <option value="Ranger" selected>Ranger</option>
-                <option value="Everest">Everest</option>
-                <option value="Territory">Territory</option>
-                <option value="Explorer">Explorer</option>
-                <option value="Transit">Transit</option>
-                <option value="Ranger Raptor">Ranger Raptor</option>
-              </select>
-            </div>
-            <div class="option-field">
-              <label>Type:</label>
-              <select id="tag-type-input">
-                <option value="RAQ" selected>RAQ (Request a Quote)</option>
-                <option value="TD">TD (Test Drive)</option>
-              </select>
-            </div>
-            <button id="btn-test-tag" class="btn btn-secondary">Test Tag (In-Memory)</button>
+          </div>
+          <div class="tag-actions-row">
+            <button id="btn-add-tag" type="button" class="btn btn-outline">+ Add Tag</button>
           </div>
           <!-- PROGRESS INDICATOR FOR SINGLE TAG TEST -->
           <div id="tag-test-progress" style="display: none; width: 100%; margin-top: 14px;">
@@ -129,7 +147,10 @@
             <h2 class="section-title" id="live-run-title">Live Audit Results</h2>
             <div id="live-run-subtitle" class="muted-text">Processing placements...</div>
           </div>
-          <div id="live-verdict-badge" class="verdict-badge pending">RUNNING</div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div id="live-verdict-badge" class="verdict-badge pending">RUNNING</div>
+            <button id="btn-wipe-live-screen" type="button" class="btn btn-outline btn-sm">Wipe Screen</button>
+          </div>
         </div>
 
         <div class="progress-bar-row">
@@ -270,6 +291,29 @@
       <div class="modal-footer" style="gap:10px;">
         <button type="button" id="btn-keep-current-audit" class="btn btn-outline">Keep Current Audit Running</button>
         <button type="button" id="btn-confirm-cancel-and-run" class="btn btn-danger">Cancel Current Check & Run</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: WIPE LIVE AUDIT WARNING -->
+  <div id="wipe-live-warning-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-card" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3>⚠️ Audit In Progress</h3>
+        <button class="modal-close" id="btn-close-wipe-live-modal">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <p style="margin:0;line-height:1.5;">
+          A check is currently running. Wiping the screen will cancel the active check and clear the live audit view.
+        </p>
+        <p class="muted-text" style="margin:0;font-size:0.85rem;">
+          Any placements already completed in the current run will remain saved in history.
+        </p>
+        <div id="wipe-live-warning-status" style="font-size:0.85rem;color:var(--brand);display:none;"></div>
+      </div>
+      <div class="modal-footer" style="gap:10px;">
+        <button type="button" id="btn-keep-live-audit" class="btn btn-outline">Keep Running</button>
+        <button type="button" id="btn-confirm-wipe-live" class="btn btn-danger">Cancel Check & Wipe Screen</button>
       </div>
     </div>
   </div>

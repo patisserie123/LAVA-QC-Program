@@ -87,7 +87,7 @@ class CheckReport:
     target_model: str
     campaign_type: str                  # 'RAQ' | 'TD' | 'undefined'
     check_date: str                     # ISO 8601
-    check_scope: str                    # 'FULL' | 'PARTIAL' | 'SINGLE_TAG'
+    check_scope: str                    # 'FULL' | 'PARTIAL' | 'TAG_AUDIT'
     check_result: str                   # 'PASS' | 'WARNING' | 'FAIL' | 'FAIL_WARNING' | 'CANCELLED'
     total_placements: int
     passed_placements: int

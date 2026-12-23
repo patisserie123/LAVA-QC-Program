@@ -18,7 +18,7 @@ import tempfile
 from typing import Any, Callable, Optional
 
 from catalog import detect_campaign_type, detect_target_model
-from config import SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID
+from config import SYNTHETIC_TAG_AUDIT_CAMPAIGN_ID
 import database
 from models import CheckReport, Creative, Placement
 from parser import ParsedPlacement, parse_excel_media_plan, validate_dcm_tag_syntax, extract_tag_dimension, extract_dcm_placement_id
@@ -96,26 +96,42 @@ async def test_single_tag(
     tag_html: str,
     declared_dim: Optional[str] = None,
     target_model: str = "Ranger",
+    target_series: Optional[str] = None,
     campaign_type: str = "RAQ",
     ocr_backend: str = "auto",
+    preview_subdir: Optional[str] = None,
+    placement_label: str = "Single_Tag_Test",
+    clean_preview: bool = True,
 ) -> dict[str, Any]:
     """
     Evaluates a single tag.
     Analyzes dimension from the tag itself and checks it with the creative.
-    Saves preview screenshots under output/preview/ so they are served to the UI.
+    Saves preview screenshots under output/preview/ (or output/preview/{preview_subdir}/)
+    so they are served to the UI.
     """
     check_start_iso = datetime.now(timezone.utc).isoformat()
-    preview_dir = OUTPUT_DIR / "preview"
+    base_preview_dir = OUTPUT_DIR / "preview"
+    if preview_subdir:
+        preview_dir = base_preview_dir / preview_subdir
+        url_prefix = f"/output/preview/{preview_subdir}"
+        folder_rel = f"output/preview/{preview_subdir}"
+    else:
+        preview_dir = base_preview_dir
+        url_prefix = "/output/preview"
+        folder_rel = "output/preview"
+
     # Clean previous preview files
-    if preview_dir.exists():
+    if clean_preview and preview_dir.exists():
         shutil.rmtree(preview_dir, ignore_errors=True)
     preview_dir.mkdir(parents=True, exist_ok=True)
+
+    series_val = target_series.strip() if target_series and str(target_series).strip() and str(target_series).strip() != "No Serie" else None
 
     # Pre-check
     syntax_ok, syntax_err = validate_dcm_tag_syntax(tag_html)
     tag_dim = extract_tag_dimension(tag_html)
     extracted_pid = extract_dcm_placement_id(tag_html)
-    placement_id = extracted_pid if extracted_pid is not None else SYNTHETIC_SINGLE_TAG_CAMPAIGN_ID
+    placement_id = extracted_pid if extracted_pid is not None else 0
 
     # Analyze dimension from the tag itself:
     # If declared_dim is omitted, empty, or "auto", use tag_dim directly
@@ -148,9 +164,9 @@ async def test_single_tag(
 
     placement = Placement(
         placement_id=placement_id,
-        placement_name="Single_Tag_Test",
-        series_raw=None,
-        series_canonical=None,
+        placement_name=placement_label,
+        series_raw=series_val,
+        series_canonical=series_val,
         declared_dimension=effective_dim or "Unknown",
         tag_path=str(preview_dir / "tag.html"),
         pre_check_passed=pre_check_passed,
@@ -160,7 +176,7 @@ async def test_single_tag(
         pre_check_excel_dimension=effective_dim,
         pre_check_tag_dimension=tag_dim,
         pre_check_error=pre_check_error,
-        folder_path="output/preview",
+        folder_path=folder_rel,
         tag_html=tag_html,
     )
 
@@ -170,7 +186,7 @@ async def test_single_tag(
             creatives, err = await asyncio.wait_for(
                 audit_single_placement(
                     placement_id=placement_id,
-                    placement_name="Single_Tag_Test",
+                    placement_name=placement_label,
                     declared_dimension=effective_dim,
                     tag_html=tag_html,
                     placement_dir=preview_dir,
@@ -210,14 +226,14 @@ async def test_single_tag(
 
     report_obj = CheckReport(
         check_id=1,
-        campaign_id=99999999,
+        campaign_id=SYNTHETIC_TAG_AUDIT_CAMPAIGN_ID,
         campaign_name="Single Tag Test",
         advertiser_id=8803572,
         advertiser_name="Ford Vietnam Display",
         target_model=target_model,
         campaign_type=campaign_type,
         check_date=check_start_iso,
-        check_scope="SINGLE_TAG",
+        check_scope="TAG_AUDIT",
         check_result=placement.verdict,
         total_placements=1,
         passed_placements=p_count,
@@ -236,9 +252,123 @@ async def test_single_tag(
     for c in res.get("creatives", []):
         if c.get("screenshot_path"):
             p_name = Path(c["screenshot_path"]).name
-            c["screenshot_url"] = f"/output/preview/{p_name}?t={cache_bust}"
+            c["screenshot_url"] = f"{url_prefix}/{p_name}?t={cache_bust}"
 
     return res
+
+
+async def test_tag_list(
+    tags: list[dict[str, Any]],
+    ocr_backend: str = "auto",
+    campaign_id: int = SYNTHETIC_TAG_AUDIT_CAMPAIGN_ID,
+    campaign_name: Optional[str] = None,
+    clean_base_preview: bool = True,
+    tag_offset: int = 0,
+    is_multi_tag: Optional[bool] = None,
+) -> dict[str, Any]:
+    """
+    Evaluates one or more tags in-memory and returns a unified CheckReport dict
+    containing all tested tag placements and combined summary_markdown.
+    """
+    check_start_iso = datetime.now(timezone.utc).isoformat()
+    base_preview_dir = OUTPUT_DIR / "preview"
+    if clean_base_preview:
+        if base_preview_dir.exists():
+            shutil.rmtree(base_preview_dir, ignore_errors=True)
+    base_preview_dir.mkdir(parents=True, exist_ok=True)
+
+    results: list[dict[str, Any]] = []
+    placements: list[Placement] = []
+    multi = is_multi_tag if is_multi_tag is not None else (len(tags) > 1)
+
+    for idx, item in enumerate(tags):
+        global_idx = tag_offset + idx + 1
+        subdir = f"tag_{global_idx}" if multi else None
+        label = f"Tag #{global_idx}" if multi else "Single_Tag_Test"
+        res = await test_single_tag(
+            tag_html=item.get("tag_html", ""),
+            declared_dim=item.get("declared_dimension"),
+            target_model=item.get("target_model", "Ranger"),
+            target_series=item.get("target_series"),
+            campaign_type=item.get("campaign_type", "RAQ"),
+            ocr_backend=ocr_backend,
+            preview_subdir=subdir,
+            placement_label=label,
+            clean_preview=not multi,
+        )
+        results.append(res)
+
+        valid_c = []
+        for c in res.get("creatives", []):
+            if isinstance(c, dict):
+                c_copy = {k: v for k, v in c.items() if k != "screenshot_url"}
+                valid_c.append(Creative(**c_copy))
+        placements.append(
+            Placement(
+                placement_id=res["placement_id"],
+                placement_name=res["placement_name"],
+                series_raw=res.get("series_raw"),
+                series_canonical=res.get("series_canonical"),
+                declared_dimension=res.get("declared_dimension", "Unknown"),
+                tag_path=res.get("tag_path", ""),
+                pre_check_passed=res.get("pre_check_passed", True),
+                verdict=res.get("verdict", "FAIL"),
+                failures=res.get("failures", []),
+                warnings=res.get("warnings", []),
+                creatives=valid_c,
+                pre_check_excel_dimension=res.get("pre_check_excel_dimension"),
+                pre_check_tag_dimension=res.get("pre_check_tag_dimension"),
+                pre_check_error=res.get("pre_check_error"),
+                folder_path=res.get("folder_path", "output/preview"),
+                tag_html=res.get("tag_html"),
+                outcome=res.get("outcome", "SUCCESS"),
+            )
+        )
+
+    p_count = sum(1 for p in placements if p.verdict == "PASS")
+    f_count = sum(1 for p in placements if p.verdict == "FAIL")
+    w_count = sum(1 for p in placements if p.verdict == "WARNING")
+    fw_count = sum(1 for p in placements if p.verdict == "FAIL_WARNING")
+
+    if f_count > 0:
+        overall_verdict = "FAIL"
+    elif fw_count > 0:
+        overall_verdict = "FAIL_WARNING"
+    elif w_count > 0:
+        overall_verdict = "WARNING"
+    else:
+        overall_verdict = "PASS"
+
+    first_model = tags[0].get("target_model", "Ranger") if tags else "Ranger"
+    first_type = tags[0].get("campaign_type", "RAQ") if tags else "RAQ"
+
+    report_obj = CheckReport(
+        check_id=1,
+        campaign_id=campaign_id,
+        campaign_name=campaign_name or ("Single Tag Test" if not multi else f"Multi-Tag Test ({len(tags)} Tags)"),
+        advertiser_id=8803572,
+        advertiser_name="Ford Vietnam Display",
+        target_model=first_model,
+        campaign_type=first_type,
+        check_date=check_start_iso,
+        check_scope="TAG_AUDIT",
+        check_result=overall_verdict,
+        total_placements=len(placements),
+        passed_placements=p_count,
+        failed_placements=f_count,
+        warning_placements=w_count,
+        fail_warning_placements=fw_count,
+        check_folder_path="output/preview",
+        placements=placements,
+    )
+    summary_md = render_summary(report_obj)
+    return {
+        "verdict": overall_verdict,
+        "total": len(results),
+        "results": results,
+        "summary_markdown": summary_md,
+        "report_json": asdict(report_obj),
+    }
 
 
 def resolve_campaign_model_and_type(campaign_name: str, placements: list[ParsedPlacement]) -> tuple[str, str]:
@@ -314,6 +444,10 @@ async def run_full_audit(
         for cid, plist in campaign_groups.items():
             c_name = plist[0].campaign_name
             t_model, c_type = resolve_campaign_model_and_type(c_name, plist)
+            c_series_counts = {}
+            for p in plist:
+                s_name = p.series_canonical or p.series_raw or "No Series"
+                c_series_counts[s_name] = c_series_counts.get(s_name, 0) + 1
             campaigns_meta.append({
                 "campaign_id": cid,
                 "campaign_name": c_name,
@@ -321,6 +455,7 @@ async def run_full_audit(
                 "campaign_type": c_type,
                 "check_id": _next_check_id(cid),
                 "total_placements": len(plist),
+                "series_counts": c_series_counts,
             })
 
         primary_campaign = campaigns_meta[0]

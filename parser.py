@@ -21,6 +21,7 @@ from models import ParsedPlacement
 
 
 DCM_PLACEMENT_PATTERN = re.compile(r"data-dcm-placement=['\"][^'\"]*?\.(\d+)['\"]", re.IGNORECASE)
+STYLE_WIDTH_HEIGHT_PATTERN = re.compile(r"width:\s*\d+px;\s*height:\s*\d+px", re.IGNORECASE)
 
 
 def extract_dcm_placement_id(tag_html: str) -> Optional[int]:
@@ -110,9 +111,16 @@ def validate_dcm_tag_syntax(tag_html: str) -> tuple[bool, Optional[str]]:
         if not ins.get("style"):
             return False, "Missing style attribute on <ins> element"
 
+        style_attr = str(ins.get("style", ""))
+        if not STYLE_WIDTH_HEIGHT_PATTERN.search(style_attr):
+            return False, "Missing or invalid width/height in <ins> style attribute (expected 'width:<number>px;height:<number>px')"
+
         # Check required DCM data attributes
         if not ins.has_attr("data-dcm-placement") and not any("data-dcm-placement" in str(attr) for attr in ins.attrs):
             return False, "Missing required DCM attribute: data-dcm-placement"
+
+        if extract_dcm_placement_id(tag_html) is None:
+            return False, "Could not extract DCM Placement ID from data-dcm-placement attribute"
 
         return True, None
     except Exception as e:

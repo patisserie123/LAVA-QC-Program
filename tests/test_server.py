@@ -233,6 +233,7 @@ def test_single_active_job_lock_and_lease_recovery(tmp_path, monkeypatch):
         return {"check_id": 1, "campaign_id": 1}
 
     monkeypatch.setattr(server, "run_full_audit", slow_audit)
+    monkeypatch.setattr(server, "validate_excel_format", lambda *args, **kwargs: [])
 
     # Test 1.1: Start first Excel audit -> 202, second concurrent Excel audit -> 409
     r1 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2, "ocr_backend": "auto"})
@@ -346,7 +347,7 @@ def test_orphaned_job_from_previous_instance_marked_server_lost(tmp_path, monkey
     job_id = "orphan-job-1"
     acquired, _, _ = database.acquire_job_lock(
         job_id=job_id,
-        job_type="SINGLE_TAG",
+        job_type="TAG_AUDIT",
         instance_id="previous-dead-instance",
         total_placements=1,
         lease_seconds=60,
@@ -374,7 +375,7 @@ def test_expired_lease_job_stream_closes_with_eof(tmp_path, monkeypatch):
     job_id = "expired-lease-job-1"
     acquired, _, _ = database.acquire_job_lock(
         job_id=job_id,
-        job_type="SINGLE_TAG",
+        job_type="TAG_AUDIT",
         instance_id=server.INSTANCE_ID,
         total_placements=1,
         lease_seconds=-10,
@@ -515,3 +516,252 @@ def test_current_job_hydrates_campaign_metadata_from_report_path(tmp_path, monke
     assert "target_model" not in c2
     assert "campaign_type" not in c2
     assert "total_placements" not in c2
+
+
+def test_get_catalog_series():
+    res = client.get("/api/catalog/series")
+    assert res.status_code == 200
+    data = res.json()
+    series = data.get("series")
+    assert isinstance(series, list)
+    assert series[0] == "No Serie"
+    assert series[1:5] == ["XLS", "Wildtrak", "Raptor", "Platinum+"]
+
+
+def test_single_tag_with_series(tmp_path, monkeypatch):
+    import database
+    import server
+
+    test_db = tmp_path / "test_single_series.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
+    captured = {}
+
+    async def fake_test_single_tag(**kwargs):
+        captured.update(kwargs)
+        return {
+            "placement_id": 111222,
+            "placement_name": "Single_Tag_Test",
+            "series_raw": kwargs.get("target_series"),
+            "series_canonical": kwargs.get("target_series"),
+            "declared_dimension": "300x250",
+            "verdict": "PASS",
+            "failures": [],
+            "warnings": [],
+            "creatives": [],
+            "summary_markdown": "# Pass",
+        }
+
+    monkeypatch.setattr(server, "test_single_tag", fake_test_single_tag)
+
+    res = client.post(
+        "/api/test-tag",
+        json={
+            "tags": [
+                {
+                    "tag_html": "<ins class='dcmads' style='width:300px;height:250px'></ins>",
+                    "target_model": "Ranger",
+                    "target_series": "Wildtrak",
+                    "campaign_type": "RAQ",
+                }
+            ],
+            "ocr_backend": "auto",
+        },
+    )
+    assert res.status_code == 202
+    job_id = res.json()["job_id"]
+
+    sse = client.get(f"/api/stream/{job_id}")
+    assert sse.status_code == 200
+    assert captured.get("target_series") == "Wildtrak"
+    assert captured.get("target_model") == "Ranger"
+    assert "event: complete" in sse.text
+
+
+def test_multi_tag_payload(tmp_path, monkeypatch):
+    import database
+    import server
+
+    test_db = tmp_path / "test_multi_tag.db"
+    database.init_db(test_db)
+    monkeypatch.setattr(database, "DB_FILE", test_db)
+
+    captured = {}
+
+    async def fake_test_tag_list(**kwargs):
+        captured.update(kwargs)
+        return {
+            "verdict": "PASS",
+            "total": 2,
+            "results": [
+                {
+                    "placement_id": 1001,
+                    "placement_name": "Tag #1",
+                    "series_raw": "Platinum+",
+                    "series_canonical": "Platinum+",
+                    "declared_dimension": "300x250",
+                    "verdict": "PASS",
+                    "failures": [],
+                    "warnings": [],
+                    "creatives": [],
+                },
+                {
+                    "placement_id": 1002,
+                    "placement_name": "Tag #2",
+                    "series_raw": "Titanium",
+                    "series_canonical": "Titanium",
+                    "declared_dimension": "300x600",
+                    "verdict": "PASS",
+                    "failures": [],
+                    "warnings": [],
+                    "creatives": [],
+                },
+            ],
+            "summary_markdown": "# Multi-Tag Pass",
+        }
+
+    monkeypatch.setattr(server, "test_tag_list", fake_test_tag_list)
+
+    res = client.post(
+        "/api/test-tag",
+        json={
+            "tags": [
+                {
+                    "tag_html": "<ins class='dcmads' style='width:300px;height:250px'></ins>",
+                    "target_model": "Everest",
+                    "target_series": "Platinum+",
+                    "campaign_type": "TD",
+                },
+                {
+                    "tag_html": "<ins class='dcmads' style='width:300px;height:600px'></ins>",
+                    "target_model": "Everest",
+                    "target_series": "Titanium",
+                    "campaign_type": "TD",
+                },
+            ],
+            "ocr_backend": "auto",
+        },
+    )
+    assert res.status_code == 202
+    job_id = res.json()["job_id"]
+
+    sse = client.get(f"/api/stream/{job_id}")
+    assert sse.status_code == 200
+    assert len(captured.get("tags", [])) == 2
+    assert captured["tags"][0]["target_series"] == "Platinum+"
+    assert captured["tags"][1]["target_series"] == "Titanium"
+    assert "event: complete" in sse.text
+
+    cur = client.get("/api/jobs/current")
+    assert cur.status_code == 200
+    body = cur.json()
+    assert body["status"] == "COMPLETED"
+    assert len(body["results"]) == 2
+
+
+def test_validate_dcm_tag_syntax_requires_placement_id():
+    from parser import validate_dcm_tag_syntax
+
+    bad_tag = "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' data-dcm-placement='invalid-no-id'></ins>"
+    ok, err = validate_dcm_tag_syntax(bad_tag)
+    assert ok is False
+    assert "Could not extract DCM Placement ID" in (err or "")
+
+    good_tag = "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' data-dcm-placement='N952192.847587LAVADIGITAL.VN/B36854557.457704478'></ins>"
+    ok, err = validate_dcm_tag_syntax(good_tag)
+    assert ok is True
+    assert err is None
+
+
+def test_multi_tag_campaign_permutations(monkeypatch):
+    import server
+
+    calls = []
+
+    async def fake_test_tag_list(
+        tags,
+        ocr_backend="auto",
+        campaign_id=99999999,
+        campaign_name=None,
+        clean_base_preview=True,
+        tag_offset=0,
+        is_multi_tag=None,
+    ):
+        calls.append({
+            "campaign_id": campaign_id,
+            "campaign_name": campaign_name,
+            "clean_base_preview": clean_base_preview,
+            "tag_offset": tag_offset,
+            "count": len(tags),
+        })
+        results = []
+        for idx, t in enumerate(tags):
+            results.append({
+                "placement_id": 457704478 + tag_offset + idx,
+                "placement_name": f"Tag #{tag_offset + idx + 1}",
+                "series_raw": t.get("target_series"),
+                "series_canonical": t.get("target_series"),
+                "declared_dimension": "300x250",
+                "tag_path": "",
+                "pre_check_passed": True,
+                "verdict": "PASS",
+                "failures": [],
+                "warnings": [],
+                "creatives": [],
+                "outcome": "SUCCESS",
+            })
+        return {
+            "verdict": "PASS",
+            "total": len(results),
+            "results": results,
+            "summary_markdown": f"# Summary for {campaign_name}",
+            "report_json": {"campaign_id": campaign_id, "campaign_name": campaign_name},
+        }
+
+    monkeypatch.setattr(server, "test_tag_list", fake_test_tag_list)
+    client = TestClient(server.app)
+
+    tag_template = "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' data-dcm-placement='N952192.847587LAVADIGITAL.VN/B36854557.457704478'></ins>"
+    res = client.post(
+        "/api/test-tag",
+        json={
+            "tags": [
+                {"tag_html": tag_template, "target_model": "Ranger", "campaign_type": "RAQ"},
+                {"tag_html": tag_template, "target_model": "Everest", "campaign_type": "RAQ"},
+                {"tag_html": tag_template, "target_model": "Ranger", "campaign_type": "RAQ"},
+                {"tag_html": tag_template, "target_model": "Everest", "campaign_type": "TD"},
+            ]
+        },
+    )
+    assert res.status_code == 202
+    job_id = res.json()["job_id"]
+
+    sse = client.get(f"/api/stream/{job_id}")
+    assert sse.status_code == 200
+    assert "event: complete" in sse.text
+
+    assert len(calls) == 3
+    assert calls[0]["campaign_id"] == 99999999
+    assert calls[0]["campaign_name"] == "Multi-Tag Test (Ranger | RAQ | 2 Tags)"
+    assert calls[0]["clean_base_preview"] is True
+    assert calls[0]["tag_offset"] == 0
+
+    assert calls[1]["campaign_id"] == 99999998
+    assert calls[1]["campaign_name"] == "Multi-Tag Test (Everest | RAQ | 1 Tag)"
+    assert calls[1]["clean_base_preview"] is False
+    assert calls[1]["tag_offset"] == 2
+
+    assert calls[2]["campaign_id"] == 99999997
+    assert calls[2]["campaign_name"] == "Multi-Tag Test (Everest | TD | 1 Tag)"
+    assert calls[2]["clean_base_preview"] is False
+    assert calls[2]["tag_offset"] == 3
+
+    cur = client.get("/api/jobs/current")
+    assert cur.status_code == 200
+    body = cur.json()
+    assert body["job_type"] == "TAG_AUDIT"
+    assert body["status"] == "COMPLETED"
+    assert len(body["campaigns"]) == 3
+    assert [c["campaign_id"] for c in body["campaigns"]] == [99999999, 99999998, 99999997]
+    assert len(body["results"]) == 4

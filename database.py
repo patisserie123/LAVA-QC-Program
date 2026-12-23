@@ -63,7 +63,7 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
 
         CREATE TABLE IF NOT EXISTS job_runs (
             job_id               TEXT    PRIMARY KEY,
-            job_type             TEXT    NOT NULL CHECK (job_type IN ('EXCEL', 'SINGLE_TAG')),
+            job_type             TEXT    NOT NULL CHECK (job_type IN ('EXCEL', 'TAG_AUDIT')),
             status               TEXT    NOT NULL CHECK (status IN ('RUNNING', 'CANCEL_REQUESTED', 'CANCELLING', 'CANCELLED', 'COMPLETED', 'FAILED')),
             instance_id          TEXT    NOT NULL,
             fencing_token        INTEGER NOT NULL,
@@ -112,7 +112,7 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
         check_sql_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='checks';").fetchone()
         sql_str = check_sql_row["sql"] if check_sql_row and check_sql_row["sql"] else ""
 
-        if "'PASS', 'FAIL'" in sql_str or "warning_placements" not in check_cols or "'CANCELLED'" not in sql_str:
+        if "'PASS', 'FAIL'" in sql_str or "warning_placements" not in check_cols or "'CANCELLED'" not in sql_str or "'TAG_AUDIT'" not in sql_str or "'SINGLE_TAG'" in sql_str:
             conn.execute("PRAGMA foreign_keys = OFF;")
             conn.execute("""
             CREATE TABLE IF NOT EXISTS checks_new (
@@ -120,7 +120,7 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
                 campaign_id   INTEGER NOT NULL,
                 check_num     INTEGER,
                 check_date    TEXT    NOT NULL,
-                check_scope   TEXT    NOT NULL CHECK (check_scope IN ('FULL', 'PARTIAL', 'SINGLE_TAG')),
+                check_scope   TEXT    NOT NULL CHECK (check_scope IN ('FULL', 'PARTIAL', 'TAG_AUDIT')),
                 check_result  TEXT    NOT NULL CHECK (check_result IN ('PASS', 'WARNING', 'FAIL', 'FAIL_WARNING', 'CANCELLED')),
                 warning_placements INTEGER DEFAULT 0,
                 fail_warning_placements INTEGER DEFAULT 0,
@@ -133,12 +133,49 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
                 cols_to_copy = [c for c in check_cols if c in ['check_id', 'campaign_id', 'check_num', 'check_date', 'check_scope', 'check_result', 'warning_placements', 'fail_warning_placements', 'report_path', 'summary_path']]
                 col_names = ", ".join(cols_to_copy)
                 conn.execute(f"INSERT INTO checks_new ({col_names}) SELECT {col_names} FROM checks;")
+                conn.execute("UPDATE checks_new SET check_scope = 'TAG_AUDIT' WHERE check_scope = 'SINGLE_TAG';")
                 conn.execute("DROP TABLE checks;")
             conn.execute("ALTER TABLE checks_new RENAME TO checks;")
             conn.execute("PRAGMA foreign_keys = ON;")
         elif "check_num" not in check_cols:
             conn.execute("ALTER TABLE checks ADD COLUMN check_num INTEGER;")
             conn.execute("UPDATE checks SET check_num = check_id WHERE check_num IS NULL;")
+
+        job_runs_sql_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='job_runs';").fetchone()
+        job_runs_sql = job_runs_sql_row["sql"] if job_runs_sql_row and job_runs_sql_row["sql"] else ""
+        if "'TAG_AUDIT'" not in job_runs_sql or "'SINGLE_TAG'" in job_runs_sql:
+            job_run_cols = [row["name"] for row in conn.execute("PRAGMA table_info(job_runs);").fetchall()]
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS job_runs_new (
+                job_id               TEXT    PRIMARY KEY,
+                job_type             TEXT    NOT NULL CHECK (job_type IN ('EXCEL', 'TAG_AUDIT')),
+                status               TEXT    NOT NULL CHECK (status IN ('RUNNING', 'CANCEL_REQUESTED', 'CANCELLING', 'CANCELLED', 'COMPLETED', 'FAILED')),
+                instance_id          TEXT    NOT NULL,
+                fencing_token        INTEGER NOT NULL,
+                total_placements     INTEGER NOT NULL DEFAULT 0,
+                completed_placements INTEGER NOT NULL DEFAULT 0,
+                passed_count         INTEGER NOT NULL DEFAULT 0,
+                warning_count        INTEGER NOT NULL DEFAULT 0,
+                failed_count         INTEGER NOT NULL DEFAULT 0,
+                fail_warning_count   INTEGER NOT NULL DEFAULT 0,
+                verdict              TEXT,
+                cancel_requested     INTEGER NOT NULL DEFAULT 0,
+                metadata_json        TEXT,
+                created_at           TEXT    NOT NULL,
+                started_at           TEXT    NOT NULL,
+                updated_at           TEXT    NOT NULL,
+                heartbeat_at         TEXT    NOT NULL,
+                lease_expires_at     TEXT    NOT NULL
+            );
+            """)
+            if job_run_cols:
+                col_names = ", ".join(job_run_cols)
+                conn.execute(f"INSERT INTO job_runs_new ({col_names}) SELECT {col_names} FROM job_runs;")
+                conn.execute("UPDATE job_runs_new SET job_type = 'TAG_AUDIT' WHERE job_type = 'SINGLE_TAG';")
+                conn.execute("DROP TABLE job_runs;")
+            conn.execute("ALTER TABLE job_runs_new RENAME TO job_runs;")
+            conn.execute("PRAGMA foreign_keys = ON;")
     conn.close()
 
 

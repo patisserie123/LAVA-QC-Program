@@ -32,6 +32,29 @@ OFFICIAL_MODELS = [
     "Transit",
 ]
 
+# Canonical series list (prioritized for dropdowns)
+OFFICIAL_SERIES = [
+    "No Serie",
+    "XLS",
+    "Wildtrak",
+    "Raptor",
+    "Platinum+",
+    "Trend",
+    "New KV",
+    "Premium 16S",
+    "Premium 18S",
+    "Other Variant",
+    "Ambiente",
+    "Limited",
+    "Platinum",
+    "Premium",
+    "Sport",
+    "Stormtrak",
+    "Titanium",
+    "Titanium X",
+    "XL",
+]
+
 # Maps sub-models/variants to their parent campaign model family
 MODEL_FAMILY_MAP = {
     "Ranger Raptor": "Ranger",
