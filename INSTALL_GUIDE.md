@@ -53,9 +53,7 @@ pip install -r requirements.txt
 ```
 
 ### OCR Infrastructure Support
-The QC Engine supports multi-backend OCR with intelligent fallback:
-1. **Apple Vision Framework (macOS)**: Native high-speed OCR provided by `pyobjc-framework-Vision` (no external binaries required).
-2. **Gemini Vision API**: Cloud Multimodal LLM text extraction via `google-genai`.
+The QC Engine uses the **Gemini Vision API** (`google-genai`) for cloud multimodal text extraction. Configure your `GEMINI_API_KEY` in `.env` or through the web interface.
 
 ### `requirements.txt` Contents
 ```text
@@ -69,8 +67,6 @@ pillow>=10.2.0
 python-multipart>=0.0.9
 python-dotenv>=1.0.1
 google-genai>=0.1.0
-pyobjc-framework-Vision>=13.0; sys_platform == "darwin"
-pyobjc-framework-Quartz>=13.0; sys_platform == "darwin"
 ```
 
 ---

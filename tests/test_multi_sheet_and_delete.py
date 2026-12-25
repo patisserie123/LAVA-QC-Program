@@ -18,42 +18,63 @@ def test_multi_sheet_excel_parsing(tmp_path):
     excel_file = tmp_path / "multi_campaign_plan.xlsx"
     wb = openpyxl.Workbook()
 
+    headers = [
+        "Advertiser ID", "Advertiser Name", "Campaign ID", "Campaign Name",
+        "Placement ID", "Placement External ID", "Site", "Placement Name",
+        "Placement Compatibility", "Dimensions", "Start Date", "End Date",
+        "Standard Tag", "Iframes/JavaScript Tag", "Internal Redirect Tag", "JavaScript Tag",
+    ]
+
+    def _fill_sheet(ws, adv_id, adv_name, camp_id, camp_name, pid, site, pname, dim, start, end, tag):
+        ws["B2"] = "Contract Information"
+        ws.merge_cells("B2:M2")
+        for r, label, val in [
+            (3, "Advertiser ID", adv_id),
+            (4, "Advertiser Name", adv_name),
+            (5, "Campaign ID", camp_id),
+            (6, "Campaign Name", camp_name),
+        ]:
+            ws[f"B{r}"] = label
+            ws.merge_cells(f"B{r}:H{r}")
+            ws[f"I{r}"] = val
+            ws.merge_cells(f"I{r}:M{r}")
+        for col_idx, h in enumerate(headers, start=2):
+            ws.cell(13, col_idx, h)
+        row = [
+            adv_id, adv_name, camp_id, camp_name,
+            pid, "", site, pname,
+            "Display", dim, start, end,
+            "", "", "", tag,
+        ]
+        for col_idx, val in enumerate(row, start=2):
+            ws.cell(14, col_idx, val)
+
     # Sheet 1: Ranger Campaign
     ws1 = wb.active
     ws1.title = "Ranger_Campaign"
-    headers = [
-        "Placement ID", "Placement Name", "Campaign ID", "Campaign Name",
-        "Site ID", "Site Name", "Advertiser ID", "Advertiser Name",
-        "Start Date", "End Date", "Dimension", "Cost Structure",
-        "Units", "Rate", "Total Cost", "Status", "Tag String"
-    ]
-    ws1.append(headers)
     tag_ranger = (
         "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' "
-        "data-dcm-placement='N1234/B36796573' data-dcm-rendering-mode='script' data-dcm-https-only>"
+        "data-dcm-placement='N1234/B36796573.1001' data-dcm-rendering-mode='script' data-dcm-https-only>"
         "<script src='https://www.googletagservices.com/dcm/dcmads.js'></script></ins>"
     )
-    ws1.append([
-        1001, "f_vn_t1_ranger_oct26_ds_300x250_cpl_raq-XLS", 36796573, "Ranger Campaign",
-        5021622, "VnExpress", 8803572, "Ford Vietnam Display",
-        "2026-10-01", "2026-12-31", "300x250", "CPM",
-        100000, 15.0, 1500.0, "Active", tag_ranger
-    ])
+    _fill_sheet(
+        ws1, 8803572, "Ford Vietnam Display", 36796573, "Ranger Campaign",
+        1001, "VnExpress", "f_vn_t1_ranger_oct26_ds_300x250_cpl_raq-XLS",
+        "300x250", "2026-10-01", "2026-12-31", tag_ranger,
+    )
 
     # Sheet 2: Everest Campaign
     ws2 = wb.create_sheet(title="Everest_Campaign")
-    ws2.append(headers)
     tag_everest = (
         "<ins class='dcmads' style='display:inline-block;width:970px;height:250px' "
-        "data-dcm-placement='N1234/B36968867' data-dcm-rendering-mode='script' data-dcm-https-only>"
+        "data-dcm-placement='N1234/B36968867.2001' data-dcm-rendering-mode='script' data-dcm-https-only>"
         "<script src='https://www.googletagservices.com/dcm/dcmads.js'></script></ins>"
     )
-    ws2.append([
-        2001, "f_vn_t1_everest_q1_ds_970x250_cpl_raq-Titanium", 36968867, "Everest Campaign",
-        5021622, "Dantri", 8803572, "Ford Vietnam Display",
-        "2027-01-01", "2027-03-31", "970x250", "CPM",
-        150000, 20.0, 3000.0, "Active", tag_everest
-    ])
+    _fill_sheet(
+        ws2, 8803572, "Ford Vietnam Display", 36968867, "Everest Campaign",
+        2001, "Dantri", "f_vn_t1_everest_q1_ds_970x250_cpl_raq-Titanium",
+        "970x250", "2027-01-01", "2027-03-31", tag_everest,
+    )
 
     wb.save(excel_file)
 
@@ -142,8 +163,10 @@ def test_per_campaign_check_num_resolution(tmp_path):
     assert database.get_next_check_num(202, db_path=db_file) == 2
 
 
-def test_multi_sheet_fallback_placement_ids(tmp_path):
+def test_multi_sheet_fallback_placement_ids(tmp_path, monkeypatch):
     """Fallback placement IDs must not collide across worksheets when Placement ID is missing."""
+    import parser as parser_mod
+    monkeypatch.setattr(parser_mod, "validate_excel_format", lambda *a, **kw: [])
     excel_file = tmp_path / "missing_pid_multi_sheet.xlsx"
     wb = openpyxl.Workbook()
 
@@ -174,8 +197,10 @@ def test_multi_sheet_fallback_placement_ids(tmp_path):
 async def test_multi_sheet_run_full_audit(tmp_path, monkeypatch):
     """run_full_audit must process all worksheets/campaigns, not just the last one."""
     import audit_service
+    import parser as parser_mod
     from models import Creative
 
+    monkeypatch.setattr(parser_mod, "validate_excel_format", lambda *a, **kw: [])
     excel_file = tmp_path / "multi_audit.xlsx"
     wb = openpyxl.Workbook()
     headers = [
@@ -252,8 +277,10 @@ async def test_run_full_audit_uses_check_start_time_and_series_counts(tmp_path, 
     import json
     from datetime import datetime, timezone
     import audit_service
+    import parser as parser_mod
     from models import Creative
 
+    monkeypatch.setattr(parser_mod, "validate_excel_format", lambda *a, **kw: [])
     excel_file = Path(__file__).parent / "sample_media_plan.xlsx"
     assert excel_file.exists()
 

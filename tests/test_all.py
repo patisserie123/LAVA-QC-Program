@@ -92,7 +92,7 @@ def test_pre_browser_validation():
     # Valid DCM Tag
     valid_tag = (
         "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' "
-        "data-dcm-placement='N1234/B5678' data-dcm-rendering-mode='script' data-dcm-https-only>"
+        "data-dcm-placement='N1234/B5678.90123' data-dcm-rendering-mode='script' data-dcm-https-only>"
         "<script src='https://www.googletagservices.com/dcm/dcmads.js'></script></ins>"
     )
     ok, err = validate_dcm_tag_syntax(valid_tag)
@@ -280,13 +280,12 @@ def test_check4_text_and_cta_matrix():
     v, f, w = evaluate_placement_checks(_make_placement(td_c), "Ranger", "TD")
     assert v == "PASS" and not f and not w
 
-    # 3. RAQ campaign + TD CTA only -> WARNING Check 4 (Human verification)
+    # 3. RAQ campaign + TD CTA only -> PASS Check 4 (any RAQ/TD CTA is valid; Check 5 handles intent)
     c_td_only = _make_creative(extracted_texts=["Ford Ranger XLS", "Lái Thử Ngay"], cta_intent=None)
     v, f, w = evaluate_placement_checks(_make_placement(c_td_only), "Ranger", "RAQ")
-    assert v == "WARNING" and not f
-    assert any("Check 4 (Text & CTA)" in msg and "Human verification of CTA required" in msg for msg in w)
+    assert v == "PASS" and not f and not w
 
-    # 4. TD campaign + RAQ CTA only -> WARNING Check 4
+    # 4. TD campaign + RAQ CTA only -> PASS Check 4 (any RAQ/TD CTA is valid; Check 5 handles intent)
     c_raq_only = _make_creative(
         landing_page_url="https://www.ford.com.vn/test-drive/?model=Ranger&series=XLS&dclid=%edclid!&fcid=98765",
         landing_page_type="TD",
@@ -294,8 +293,7 @@ def test_check4_text_and_cta_matrix():
         extracted_texts=["Ford Ranger XLS", "Yêu Cầu Báo Giá"],
     )
     v, f, w = evaluate_placement_checks(_make_placement(c_raq_only), "Ranger", "TD")
-    assert v == "WARNING" and not f
-    assert any("Check 4 (Text & CTA)" in msg and "Human verification of CTA required" in msg for msg in w)
+    assert v == "PASS" and not f and not w
 
     # 5. Text detected, no CTA at all -> WARNING Check 4
     c_no_cta = _make_creative(extracted_texts=["Ford Ranger XLS", "Khám Phá Ngay"], cta_intent=None)
@@ -431,10 +429,13 @@ def test_diacritic_insensitive_cta_matching():
     assert "Banner text does not contain a 'RAQ' CTA." not in summary_text
 
 
-def test_parse_excel_contract_metadata_i6_m6_fallback(tmp_path):
+def test_parse_excel_contract_metadata_i6_m6_fallback(tmp_path, monkeypatch):
     """When placement table omits Campaign Name/ID, parser falls back to I5 and merged I6:M6."""
     import openpyxl
+    import parser as parser_mod
     from parser import parse_excel_media_plan
+
+    monkeypatch.setattr(parser_mod, "validate_excel_format", lambda *a, **kw: [])
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -499,32 +500,47 @@ def test_pre_check_1_placement_id_mismatch(tmp_path):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Campaign1"
-    ws.cell(1, 1, "Placement ID")
-    ws.cell(1, 2, "Placement Name")
-    ws.cell(1, 3, "Dimensions")
-    ws.cell(1, 4, "JavaScript Tag")
 
-    # Row 2: Mismatch (Excel = 111111, Tag = 457100080)
-    ws.cell(2, 1, 111111)
-    ws.cell(2, 2, "f_vn_t1_ranger_300x250_raq-XLS")
-    ws.cell(2, 3, "300x250")
-    ws.cell(
-        2,
-        4,
+    ws["B2"] = "Contract Information"
+    ws.merge_cells("B2:M2")
+    for r, label, val in [
+        (3, "Advertiser ID", 8803572),
+        (4, "Advertiser Name", "Ford Vietnam Display"),
+        (5, "Campaign ID", 36796573),
+        (6, "Campaign Name", "Ranger Campaign"),
+    ]:
+        ws[f"B{r}"] = label
+        ws.merge_cells(f"B{r}:H{r}")
+        ws[f"I{r}"] = val
+        ws.merge_cells(f"I{r}:M{r}")
+
+    row13_headers = [
+        "Advertiser ID", "Advertiser Name", "Campaign ID", "Campaign Name",
+        "Placement ID", "Placement External ID", "Site", "Placement Name",
+        "Placement Compatibility", "Dimensions", "Start Date", "End Date",
+        "Standard Tag", "Iframes/JavaScript Tag", "Internal Redirect Tag", "JavaScript Tag",
+    ]
+    for col_idx, header in enumerate(row13_headers, start=2):
+        ws.cell(13, col_idx, header)
+
+    tag = (
         "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' "
-        "data-dcm-placement='N952192.847587LAVADIGITAL.VN/B36796573.457100080'></ins>",
+        "data-dcm-placement='N952192.847587LAVADIGITAL.VN/B36796573.457100080'></ins>"
     )
 
-    # Row 3: Match (Excel = 457100080, Tag = 457100080)
-    ws.cell(3, 1, 457100080)
-    ws.cell(3, 2, "f_vn_t1_ranger_300x250_raq-XLS")
-    ws.cell(3, 3, "300x250")
-    ws.cell(
-        3,
-        4,
-        "<ins class='dcmads' style='display:inline-block;width:300px;height:250px' "
-        "data-dcm-placement='N952192.847587LAVADIGITAL.VN/B36796573.457100080'></ins>",
-    )
+    # Row 14: Mismatch (Excel = 111111, Tag = 457100080)
+    row14 = [8803572, "Ford Vietnam Display", 36796573, "Ranger Campaign",
+             111111, "", "SiteA", "f_vn_t1_ranger_300x250_raq-XLS",
+             "Display", "300x250", "2026-10-01", "2026-12-31", "", "", "", tag]
+    for col_idx, val in enumerate(row14, start=2):
+        ws.cell(14, col_idx, val)
+
+    # Row 15: Match (Excel = 457100080, Tag = 457100080)
+    row15 = [8803572, "Ford Vietnam Display", 36796573, "Ranger Campaign",
+             457100080, "", "SiteA", "f_vn_t1_ranger_300x250_raq-XLS",
+             "Display", "300x250", "2026-10-01", "2026-12-31", "", "", "", tag]
+    for col_idx, val in enumerate(row15, start=2):
+        ws.cell(15, col_idx, val)
 
     xlsx_path = tmp_path / "precheck1.xlsx"
     wb.save(xlsx_path)

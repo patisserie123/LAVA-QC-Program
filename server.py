@@ -34,7 +34,7 @@ from pydantic import BaseModel
 
 import audit_service
 from audit_service import OUTPUT_DIR, run_full_audit, test_single_tag, test_tag_list
-from catalog import OFFICIAL_SERIES
+from catalog import MODEL_SERIES_MAP, OFFICIAL_SERIES
 from config import (
     JOB_HEARTBEAT_INTERVAL_SECONDS,
     JOB_LEASE_SECONDS,
@@ -107,7 +107,6 @@ class TestTagRequest(BaseModel):
     target_model: str = "Ranger"
     target_series: Optional[str] = "No Serie"
     campaign_type: str = "RAQ"
-    ocr_backend: str = "auto"
 
 
 class GeminiKeyRequest(BaseModel):
@@ -164,8 +163,11 @@ async def _heartbeat_loop(job_id: str, fencing_token: int, stop_event: asyncio.E
 
 @app.get("/api/catalog/series")
 async def api_get_series():
-    """Returns the prioritized list of official Ford series."""
-    return {"series": OFFICIAL_SERIES}
+    """Returns the prioritized list of official Ford series and per-model mapping."""
+    return {
+        "series": OFFICIAL_SERIES,
+        "by_model": MODEL_SERIES_MAP,
+    }
 
 
 @app.post("/api/test-tag")
@@ -315,7 +317,6 @@ async def api_test_single_tag(req: TestTagRequest):
                             target_model=group_tags[0]["target_model"],
                             target_series=group_tags[0]["target_series"],
                             campaign_type=group_tags[0]["campaign_type"],
-                            ocr_backend=req.ocr_backend,
                         )
                         return {
                             "verdict": single.get("verdict", "FAIL"),
@@ -326,7 +327,6 @@ async def api_test_single_tag(req: TestTagRequest):
                         }
                     return await test_tag_list(
                         tags=group_tags,
-                        ocr_backend=req.ocr_backend,
                         campaign_id=camp_id,
                         campaign_name=camp_name,
                         clean_base_preview=(group_idx == 0),
@@ -573,7 +573,6 @@ async def api_upload_excel(file: UploadFile = File(...)):
 async def api_start_audit(
     staged_path: str = Form(...),
     concurrency: int = Form(8),
-    ocr_backend: str = Form("auto"),
     selected_sheets: Optional[str] = Form(None),
 ):
     """Starts a full campaign audit job and returns 202 Accepted (or 409 Conflict)."""
@@ -636,7 +635,6 @@ async def api_start_audit(
                 excel_path=file_path,
                 concurrency=concurrency,
                 on_event=on_event,
-                ocr_backend=ocr_backend,
                 cancel_event=cancel_event,
                 job_id=job_id,
                 fencing_token=fencing_token,

@@ -27,8 +27,7 @@ def test_ocr_clear_english_and_vietnamese_text():
         ("Ford Ranger", 0.96),
         ("Yêu Cầu Báo Giá", 0.92),
     ]
-    with patch("ocr_service._vision_available", return_value=True), \
-         patch("ocr_service._run_apple_vision", return_value=mock_items):
+    with patch("ocr_service._run_gemini_vision", return_value=mock_items):
         res = ocr_screenshot_bytes(_make_png_bytes())
 
     assert res.success is True
@@ -38,8 +37,7 @@ def test_ocr_clear_english_and_vietnamese_text():
 
 
 def test_ocr_empty_screenshot_returns_success_empty():
-    with patch("ocr_service._vision_available", return_value=True), \
-         patch("ocr_service._run_apple_vision", return_value=[]):
+    with patch("ocr_service._run_gemini_vision", return_value=[]):
         res = ocr_screenshot_bytes(_make_png_bytes())
 
     assert res.success is True
@@ -54,16 +52,6 @@ def test_ocr_invalid_png_bytes_returns_error():
     assert res.texts == []
 
 
-def test_ocr_missing_model_returns_error():
-    with patch("ocr_service._vision_available", return_value=False), \
-         patch("ocr_service._gemini_available", return_value=False):
-        res = ocr_screenshot_bytes(_make_png_bytes())
-
-    assert res.success is False
-    assert "No OCR backend available" in (res.error or "")
-    assert res.texts == []
-
-
 def test_ocr_deduplicates_and_filters_low_confidence():
     mock_items = [
         ("Yêu Cầu Báo Giá", 0.95),
@@ -72,8 +60,7 @@ def test_ocr_deduplicates_and_filters_low_confidence():
         ("   ", 0.99),               # whitespace only
         ("WILDTRAK", 0.78),
     ]
-    with patch("ocr_service._vision_available", return_value=True), \
-         patch("ocr_service._run_apple_vision", return_value=mock_items):
+    with patch("ocr_service._run_gemini_vision", return_value=mock_items):
         res = ocr_screenshot_bytes(_make_png_bytes())
 
     assert res.success is True
@@ -84,35 +71,20 @@ def test_ocr_deduplicates_and_filters_low_confidence():
 @pytest.mark.asyncio
 async def test_run_ocr_async_non_blocking_and_concurrent():
     png = _make_png_bytes()
-    with patch("ocr_service._vision_available", return_value=True), \
-         patch("ocr_service._run_apple_vision", return_value=[("Báo Giá Ngay", 0.91)]):
+    with patch("ocr_service._run_gemini_vision", return_value=[("Báo Giá Ngay", 0.91)]):
         results = await asyncio.gather(run_ocr_async(png), run_ocr_async(png))
 
     assert all(isinstance(r, OCRResult) and r.success for r in results)
     assert all(r.texts == ["Báo Giá Ngay"] for r in results)
 
 
-def test_ocr_explicit_gemini_uses_gemini_vision():
+def test_ocr_uses_gemini_vision():
     with patch("ocr_service._run_gemini_vision", return_value=[("Gemini Text", 1.0)]) as mock_gem:
-        res = ocr_screenshot_bytes(_make_png_bytes(), backend="gemini")
+        res = ocr_screenshot_bytes(_make_png_bytes())
 
     mock_gem.assert_called_once()
     assert res.success is True
     assert res.texts == ["Gemini Text"]
-
-
-def test_ocr_explicit_vision_unavailable_returns_error():
-    with patch("ocr_service._vision_available", return_value=False):
-        res = ocr_screenshot_bytes(_make_png_bytes(), backend="vision")
-
-    assert res.success is False
-    assert "not available" in (res.error or "").lower()
-
-
-def test_ocr_unknown_backend_returns_error():
-    res = ocr_screenshot_bytes(_make_png_bytes(), backend="nonexistent")
-    assert res.success is False
-    assert "Unknown OCR backend" in (res.error or "")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -467,7 +439,7 @@ def test_gemini_empty_text_returns_success_no_error(monkeypatch):
     fake_client.models.generate_content.return_value = MagicMock(text="   \n  ")
 
     with patch("ocr_service._run_gemini_vision", return_value=[]):
-        res = ocr_screenshot_bytes(_make_png_bytes(), backend="gemini")
+        res = ocr_screenshot_bytes(_make_png_bytes())
 
     assert res.success is True
     assert res.texts == []

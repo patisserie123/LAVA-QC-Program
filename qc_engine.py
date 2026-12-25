@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 from urllib.parse import urlparse
-from catalog import FORD_SERIES_ALIAS_MAP, MODEL_FAMILY_MAP, OFFICIAL_MODELS, has_cta_match
+from catalog import FORD_SERIES_ALIAS_MAP, MODEL_FAMILY_MAP, OFFICIAL_MODELS, classify_cta_intent
 from models import Creative, Placement
 
 
@@ -75,10 +75,10 @@ def evaluate_placement_checks(
             c.warnings.append(msg)
         else:
             full_ocr_text = " ".join(c.extracted_texts)
-            if not has_cta_match(full_ocr_text, campaign_type):
+            if not classify_cta_intent(full_ocr_text):
                 msg = (
                     f"⚠️ Check 4 (Text & CTA): Creative {c_id}: Human verification of CTA required. "
-                    f"(No '{campaign_type}' CTA detected in extracted text)"
+                    f"(No CTA detected in extracted text)"
                 )
                 warnings.append(msg)
                 c.warnings.append(msg)

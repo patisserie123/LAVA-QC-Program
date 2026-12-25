@@ -2,8 +2,7 @@
 ocr_service.py
 ──────────────
 OCR backend for banner screenshot text extraction.
-Uses macOS Apple Vision (VNRecognizeTextRequest) when available for high-accuracy,
-low-latency Vietnamese + English recognition, with Gemini Vision API as multimodal fallback.
+Uses the Gemini Vision API for Vietnamese + English text recognition.
 Wraps inference with asyncio offloading, concurrency limiting, and structured result reporting.
 """
 
@@ -30,7 +29,6 @@ logger = logging.getLogger(__name__)
 _ocr_semaphore: Optional[asyncio.Semaphore] = None
 _ocr_semaphore_lock = threading.Lock()
 
-VISION_LANGUAGES = ["vi-VN", "en-US"]
 OCR_CONFIDENCE_THRESHOLD = 0.5
 OCR_MAX_CONCURRENCY = 1
 UPSCALE_MIN_EDGE_PX = 400
@@ -68,15 +66,6 @@ _EXCLUDED_MODEL_TOKENS = (
     "-live",
 )
 
-
-def _vision_available() -> bool:
-    try:
-        import Vision  # noqa: F401
-        import Quartz  # noqa: F401
-        from Foundation import NSData  # noqa: F401
-        return True
-    except ImportError:
-        return False
 
 def _gemini_api_key() -> str:
     return (os.getenv("GEMINI_API_KEY") or os.getenv("GENAI_API_KEY") or "").strip()
@@ -119,41 +108,6 @@ def _prepare_image(png_bytes: bytes) -> Image.Image:
     if min(img.width, img.height) < UPSCALE_MIN_EDGE_PX:
         img = img.resize((img.width * 2, img.height * 2), Image.Resampling.LANCZOS)
     return img
-
-
-def _run_apple_vision(img: Image.Image) -> list[tuple[str, float]]:
-    import Vision
-    import Quartz
-    from Foundation import NSData
-
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    raw = buf.getvalue()
-
-    data = NSData.dataWithBytes_length_(raw, len(raw))
-    source = Quartz.CGImageSourceCreateWithData(data, None)
-    if source is None:
-        raise ValueError("Quartz failed to create image source from PNG bytes.")
-    cg_image = Quartz.CGImageSourceCreateImageAtIndex(source, 0, None)
-    if cg_image is None:
-        raise ValueError("Quartz failed to decode CGImage from PNG bytes.")
-
-    req = Vision.VNRecognizeTextRequest.alloc().init()
-    req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
-    req.setRecognitionLanguages_(VISION_LANGUAGES)
-    req.setUsesLanguageCorrection_(True)
-
-    handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cg_image, None)
-    ok, err = handler.performRequests_error_([req], None)
-    if not ok:
-        raise RuntimeError(f"Apple Vision OCR failed: {err}")
-
-    out: list[tuple[str, float]] = []
-    for obs in (req.results() or []):
-        cands = obs.topCandidates_(1)
-        if cands:
-            out.append((str(cands[0].string()), float(cands[0].confidence())))
-    return out
 
 
 class _GeminiRateLimiter:
@@ -669,33 +623,13 @@ def _run_gemini_vision(
         raise _GeminiOCRError(last_err_msg, last_err_code)
 
 
-def ocr_screenshot_bytes(png_bytes: bytes, backend: str = "auto") -> OCRResult:
-    """Synchronous OCR. Call via run_ocr_async() from async contexts."""
+def ocr_screenshot_bytes(png_bytes: bytes) -> OCRResult:
+    """Synchronous Gemini Vision OCR. Call via run_ocr_async() from async contexts."""
     if not png_bytes:
         return OCRResult(texts=[], success=False, error="Empty PNG bytes provided.")
-    selected = (backend or "auto").strip().lower()
     try:
         img = _prepare_image(png_bytes)
-        if selected == "auto":
-            if _vision_available():
-                raw_items = _run_apple_vision(img)
-            elif _gemini_available():
-                raw_items = _run_gemini_vision(img)
-            else:
-                return OCRResult(
-                    texts=[],
-                    success=False,
-                    error="No OCR backend available. Configure a Gemini API key or run on macOS with Apple Vision.",
-                    error_code="no_backend_available",
-                )
-        elif selected in ("vision", "apple_vision"):
-            if not _vision_available():
-                return OCRResult(texts=[], success=False, error="Apple Vision OCR is not available on this system.")
-            raw_items = _run_apple_vision(img)
-        elif selected == "gemini":
-            raw_items = _run_gemini_vision(img)
-        else:
-            return OCRResult(texts=[], success=False, error=f"Unknown OCR backend: {backend}")
+        raw_items = _run_gemini_vision(img)
 
         seen: set[str] = set()
         texts: list[str] = []
@@ -713,7 +647,7 @@ def ocr_screenshot_bytes(png_bytes: bytes, backend: str = "auto") -> OCRResult:
         return OCRResult(texts=[], success=False, error=str(exc), error_code="ocr_error")
 
 
-async def run_ocr_async(png_bytes: bytes, backend: str = "auto") -> OCRResult:
+async def run_ocr_async(png_bytes: bytes) -> OCRResult:
     """Async entry point. Offloads inference to a thread; limits concurrency."""
     async with _get_semaphore():
-        return await asyncio.to_thread(ocr_screenshot_bytes, png_bytes, backend)
+        return await asyncio.to_thread(ocr_screenshot_bytes, png_bytes)

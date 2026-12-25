@@ -14,7 +14,9 @@ import database
 
 
 @pytest.mark.asyncio
-async def test_end_to_end_audit_pipeline():
+async def test_end_to_end_audit_pipeline(monkeypatch):
+    import parser as parser_mod
+    monkeypatch.setattr(parser_mod, "validate_excel_format", lambda *a, **kw: [])
     excel_path = Path(__file__).parent / "sample_media_plan.xlsx"
     assert excel_path.exists()
 

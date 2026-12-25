@@ -98,7 +98,6 @@ async def test_single_tag(
     target_model: str = "Ranger",
     target_series: Optional[str] = None,
     campaign_type: str = "RAQ",
-    ocr_backend: str = "auto",
     preview_subdir: Optional[str] = None,
     placement_label: str = "Single_Tag_Test",
     clean_preview: bool = True,
@@ -193,7 +192,6 @@ async def test_single_tag(
                     target_model=target_model,
                     campaign_type=campaign_type,
                     metrics_out=placement_metrics,
-                    ocr_backend=ocr_backend,
                 ),
                 timeout=PLACEMENT_TIMEOUT,
             )
@@ -259,7 +257,6 @@ async def test_single_tag(
 
 async def test_tag_list(
     tags: list[dict[str, Any]],
-    ocr_backend: str = "auto",
     campaign_id: int = SYNTHETIC_TAG_AUDIT_CAMPAIGN_ID,
     campaign_name: Optional[str] = None,
     clean_base_preview: bool = True,
@@ -291,7 +288,6 @@ async def test_tag_list(
             target_model=item.get("target_model", "Ranger"),
             target_series=item.get("target_series"),
             campaign_type=item.get("campaign_type", "RAQ"),
-            ocr_backend=ocr_backend,
             preview_subdir=subdir,
             placement_label=label,
             clean_preview=not multi,
@@ -396,7 +392,6 @@ async def run_full_audit(
     excel_path: Path,
     concurrency: int = 8,
     on_event: Optional[Callable[[str, dict], None]] = None,
-    ocr_backend: str = "auto",
     cancel_event: Optional[asyncio.Event] = None,
     job_id: Optional[str] = None,
     fencing_token: Optional[int] = None,
@@ -585,7 +580,6 @@ async def run_full_audit(
                                 target_model=target_model,
                                 campaign_type=campaign_type,
                                 metrics_out=placement_metrics,
-                                ocr_backend=ocr_backend,
                             ),
                             timeout=PLACEMENT_TIMEOUT,
                         )

@@ -152,10 +152,9 @@ def test_index_contains_gemini_api_key_button_and_modal():
     assert response.status_code == 200
     html = response.text
     btn_pos = html.find('id="btn-gemini-api-key"')
-    ocr_pos = html.find('id="ocr-backend-select"')
     assert btn_pos != -1
-    assert ocr_pos != -1
-    assert btn_pos < ocr_pos
+    assert 'id="ocr-backend-select"' not in html
+    assert 'id="ocr-scope-select"' not in html
     assert 'id="gemini-api-key-modal"' in html
     assert 'id="current-gemini-key-display"' in html
     assert 'id="btn-delete-gemini-key"' in html
@@ -236,11 +235,11 @@ def test_single_active_job_lock_and_lease_recovery(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "validate_excel_format", lambda *args, **kwargs: [])
 
     # Test 1.1: Start first Excel audit -> 202, second concurrent Excel audit -> 409
-    r1 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2, "ocr_backend": "auto"})
+    r1 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2})
     assert r1.status_code == 202
     job1_id = r1.json()["job_id"]
 
-    r2 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2, "ocr_backend": "auto"})
+    r2 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2})
     assert r2.status_code == 409
     assert r2.json()["active_job_id"] == job1_id
 
@@ -277,7 +276,7 @@ def test_single_active_job_lock_and_lease_recovery(tmp_path, monkeypatch):
         conn.execute("UPDATE job_runs SET status = 'CANCELLED', verdict = 'CANCELLED' WHERE job_id = ?;", (job1_id,))
     conn.close()
 
-    r4 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2, "ocr_backend": "auto"})
+    r4 = client.post("/api/audit", data={"staged_path": str(staged_file), "concurrency": 2})
     assert r4.status_code == 202
     new_job_id = r4.json()["job_id"]
     stale_row = database.get_job(stale_id, db_path=test_db)
@@ -566,7 +565,6 @@ def test_single_tag_with_series(tmp_path, monkeypatch):
                     "campaign_type": "RAQ",
                 }
             ],
-            "ocr_backend": "auto",
         },
     )
     assert res.status_code == 202
@@ -640,7 +638,6 @@ def test_multi_tag_payload(tmp_path, monkeypatch):
                     "campaign_type": "TD",
                 },
             ],
-            "ocr_backend": "auto",
         },
     )
     assert res.status_code == 202

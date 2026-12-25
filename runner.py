@@ -329,10 +329,9 @@ async def resolve_click_target(page: Page, banner_elem, frame=None) -> Optional[
 
 async def _extract_ocr_and_cta(
     image_bytes: Optional[bytes],
-    ocr_backend: str,
 ) -> tuple[list[str], str, Optional[str], Optional[str], Optional[str], Optional[str]]:
     """Run OCR on creative bytes and extract CTA text/intent."""
-    ocr_result = await run_ocr_async(image_bytes, backend=ocr_backend) if image_bytes else None
+    ocr_result = await run_ocr_async(image_bytes) if image_bytes else None
     if ocr_result is None:
         return [], "no_text", None, None, None, None
     if not ocr_result.success:
@@ -361,7 +360,6 @@ async def audit_single_placement(
     campaign_type: str,
     on_progress: Optional[Callable[[dict], None]] = None,
     metrics_out: Optional[dict[str, Any]] = None,
-    ocr_backend: str = "auto",
 ) -> tuple[list[Creative], Optional[str]]:
     """
     Executes the ad tag through Playwright for a fixed number of impressions.
@@ -564,7 +562,7 @@ async def audit_single_placement(
                     discovered[matched_idx]["landing_info"] = parse_landing_page(landing_url)
                 if (screenshot_updated or discovered[matched_idx].get("ocr_status") == "failed") and final_bytes:
                     extracted_texts, ocr_status, ocr_error, ocr_error_code, cta_text, cta_intent = await _extract_ocr_and_cta(
-                        discovered[matched_idx]["screenshot_bytes"], ocr_backend
+                        discovered[matched_idx]["screenshot_bytes"]
                     )
                     if ocr_status != "failed" or discovered[matched_idx].get("ocr_status") == "failed":
                         discovered[matched_idx]["extracted_texts"] = extracted_texts
@@ -598,7 +596,7 @@ async def audit_single_placement(
 
                 # Run OCR once per newly discovered creative (offloaded to worker thread)
                 extracted_texts, ocr_status, ocr_error, ocr_error_code, cta_text, cta_intent = await _extract_ocr_and_cta(
-                    final_bytes, ocr_backend
+                    final_bytes
                 )
                 if ocr_status == "failed":
                     logger.warning("Placement %s | Creative %d | OCR failed (%s): %s", placement_id, len(discovered) + 1, ocr_error_code or "unknown", ocr_error)

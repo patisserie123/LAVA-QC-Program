@@ -55,6 +55,15 @@ OFFICIAL_SERIES = [
     "XL",
 ]
 
+# Valid series options per Target Model (canonical spellings from OFFICIAL_SERIES)
+MODEL_SERIES_MAP = {
+    "Ranger": ["Wildtrak", "XLS", "Raptor"],
+    "Everest": ["Platinum+", "Other Variant"],
+    "Territory": ["No Serie"],
+    "Transit": ["Trend", "New KV", "Premium 16S", "Premium 18S"],
+    "Explorer": ["No Serie"],
+}
+
 # Maps sub-models/variants to their parent campaign model family
 MODEL_FAMILY_MAP = {
     "Ranger Raptor": "Ranger",

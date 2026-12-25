@@ -10,7 +10,7 @@ The system has five main parts:
 
 1. **Parser (`parser.py`)**: Reads the Excel media plan (`.xlsx`). It extracts campaigns, placements, banner dimensions, HTML tags, and target models or series.
 2. **Browser Runner (`runner.py`)**: Opens each banner tag in headless Chromium via Playwright. It captures screenshots, records load errors, and tests click-through URLs.
-3. **OCR Service (`ocr_service.py`)**: Reads text from banner screenshots. It uses Apple Vision on macOS or the Gemini Vision API.
+3. **OCR Service (`ocr_service.py`)**: Reads text from banner screenshots using the Gemini Vision API.
 4. **QC Engine (`qc_engine.py` & `audit_service.py`)**: Compares the live banner against the media plan. It checks dimensions, landing pages, and model/series text.
 5. **Web Server & Database (`server.py` & `database.py`)**: Serves the web interface at `http://localhost:8000`, streams live audit progress, and saves results in a local SQLite database (`qc.db`).
 
@@ -66,7 +66,7 @@ For full setup details, see [INSTALL_GUIDE.md](INSTALL_GUIDE.md).
 - `parser.py` — Parses Excel media plans.
 - `runner.py` — Runs headless Chromium with Playwright.
 - `qc_engine.py` — Evaluates banner dimensions, links, and content rules.
-- `ocr_service.py` — Extracts text from screenshots (Apple Vision / Gemini).
+- `ocr_service.py` — Extracts text from screenshots using Gemini Vision.
 - `database.py` — Manages the SQLite database (`qc.db`).
 - `catalog.py` — Stores official vehicle models and series (`FORD_MODELS_AND_SERIES.md`).
 - `reporter/` — Builds audit reports.

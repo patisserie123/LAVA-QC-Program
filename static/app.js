@@ -21,39 +21,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnIncConcurrency = document.getElementById('btn-inc-concurrency');
   const btnDecConcurrency = document.getElementById('btn-dec-concurrency');
   const concurrencyVal = document.getElementById('concurrency-val');
-  // OCR backend selector and persistence scope ("Only for this run" vs "Save as default")
-  const ocrBackendSelect = document.getElementById('ocr-backend-select');
-  const ocrScopeSelect = document.getElementById('ocr-scope-select');
-  const ocrStatusMsg = document.getElementById('ocr-status-msg');
-  let ocrStatusTimer = null;
-
-  const savedBackend = localStorage.getItem('ocrBackend');
-  if (savedBackend) {
-    ocrBackendSelect.value = savedBackend;
-    ocrScopeSelect.value = 'default';
-  }
-
-  function showOcrStatus(text) {
-    if (!ocrStatusMsg) return;
-    ocrStatusMsg.textContent = text;
-    ocrStatusMsg.style.display = 'inline';
-    if (ocrStatusTimer) clearTimeout(ocrStatusTimer);
-    ocrStatusTimer = setTimeout(() => {
-      ocrStatusMsg.style.display = 'none';
-    }, 2000);
-  }
-
-  function handleOcrPreferenceChange() {
-    if (ocrScopeSelect.value === 'default') {
-      localStorage.setItem('ocrBackend', ocrBackendSelect.value);
-      showOcrStatus('Saved as default');
-    } else {
-      showOcrStatus('For this run only');
-    }
-  }
-
-  ocrBackendSelect.addEventListener('change', handleOcrPreferenceChange);
-  ocrScopeSelect.addEventListener('change', handleOcrPreferenceChange);
 
   // Single Tag Elements
   const singleTagContainer = document.getElementById('single-tag-container');
@@ -69,6 +36,13 @@ document.addEventListener('DOMContentLoaded', () => {
     'Ambiente', 'Limited', 'Platinum', 'Premium', 'Sport',
     'Stormtrak', 'Titanium', 'Titanium X', 'XL',
   ];
+  let seriesByModelMap = {
+    Ranger: ['Wildtrak', 'XLS', 'Raptor'],
+    Everest: ['Platinum+', 'Other Variant'],
+    Territory: ['No Serie'],
+    Transit: ['Trend', 'New KV', 'Premium 16S', 'Premium 18S'],
+    Explorer: ['No Serie'],
+  };
 
   // Job Warning / Conflict Modal Elements
   const activeJobWarningModal = document.getElementById('active-job-warning-modal');
@@ -638,7 +612,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const formData = new FormData();
     formData.append('staged_path', stagedPath);
     formData.append('concurrency', concurrency);
-    formData.append('ocr_backend', ocrBackendSelect.value);
     if (availableWorksheets.length > 1) {
       formData.append('selected_sheets', JSON.stringify(selectedWorksheets));
     }
@@ -874,27 +847,26 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!ocrErrorModal || ocrErrorPopupShownForRun) return;
     ocrErrorPopupShownForRun = true;
 
-    const selectedBackend = ocrBackendSelect ? ocrBackendSelect.value : 'auto';
     const errText = (failureInfo && failureInfo.error) ? failureInfo.error : '';
     const errCode = (failureInfo && failureInfo.errorCode) ? failureInfo.errorCode : '';
     const isGeminiKeyIssue = errCode
       ? errCode === 'authentication_failed'
-      : isGeminiApiKeyError(errText, selectedBackend);
+      : isGeminiApiKeyError(errText, 'gemini');
 
     ocrErrorContext.textContent = `Placement ${failureInfo.placementId} — Creative ${failureInfo.creativeId}: OCR infrastructure failed. This creative cannot be evaluated for CTA compliance.`;
 
     if (isGeminiKeyIssue) {
       ocrErrorExplanation.textContent =
-        'Why this occurred: Gemini Vision was selected for OCR, but no valid Gemini API key is configured. Without an API key, Gemini Vision cannot extract banner text to verify CTA compliance. You can enter a Gemini API key below, or click Ignore to continue.';
+        'Why this occurred: No valid Gemini API key is configured. Without an API key, Gemini Vision cannot extract banner text to verify CTA compliance. You can enter a Gemini API key below, or click Ignore to continue.';
     } else if (errCode === 'transient_unavailable') {
       ocrErrorExplanation.textContent =
-        'Why this occurred: Gemini Vision is temporarily overloaded or unavailable. Try again shortly, or switch the OCR engine to Apple Vision.';
+        'Why this occurred: Gemini Vision is temporarily overloaded or unavailable. Try again shortly.';
     } else if (errCode === 'quota_exceeded') {
       ocrErrorExplanation.textContent =
-        'Why this occurred: Gemini Vision API quota or rate limit was exceeded. Check your Google AI quota or switch the OCR engine to Apple Vision.';
+        'Why this occurred: Gemini Vision API quota or rate limit was exceeded. Check your Google AI quota.';
     } else if (errCode === 'permission_denied') {
       ocrErrorExplanation.textContent =
-        'Why this occurred: The configured Gemini API credentials do not have permission to access the requested model or API. Check your project permissions or switch OCR engines.';
+        'Why this occurred: The configured Gemini API credentials do not have permission to access the requested model or API. Check your project permissions.';
     } else if (errText) {
       ocrErrorExplanation.textContent =
         'Why this occurred: The OCR engine encountered an error while reading text from the banner screenshot, so CTA compliance could not be evaluated. You can click Ignore to continue.';
@@ -1636,20 +1608,20 @@ document.addEventListener('DOMContentLoaded', () => {
   // 3. SINGLE TAG TESTER (IN-MEMORY, MULTI-TAG)
   // ─────────────────────────────────────────────────────────────
 
-  function populateSeriesSelect(selectEl, selectedValue = 'No Serie') {
+  function populateSeriesSelect(selectEl, model, selectedValue) {
     if (!selectEl) return;
+    const options = (model && seriesByModelMap[model]) || officialSeriesList;
     selectEl.innerHTML = '';
-    for (const s of officialSeriesList) {
+    for (const s of options) {
       const opt = document.createElement('option');
       opt.value = s;
       opt.textContent = s;
-      if (s === selectedValue) opt.selected = true;
       selectEl.appendChild(opt);
     }
-    if (selectedValue && Array.from(selectEl.options).some(o => o.value === selectedValue)) {
+    if (selectedValue && options.includes(selectedValue)) {
       selectEl.value = selectedValue;
-    } else {
-      selectEl.value = 'No Serie';
+    } else if (options.length > 0) {
+      selectEl.value = options[0];
     }
   }
 
@@ -1661,14 +1633,18 @@ document.addEventListener('DOMContentLoaded', () => {
         if (Array.isArray(data.series) && data.series.length > 0) {
           officialSeriesList = data.series;
         }
+        if (data.by_model && typeof data.by_model === 'object') {
+          seriesByModelMap = data.by_model;
+        }
       }
     } catch (e) {
       console.warn('Could not load series catalog, using fallback list:', e);
     }
     if (singleTagContainer) {
-      singleTagContainer.querySelectorAll('.tag-series-input').forEach(sel => {
-        const cur = sel.value || 'No Serie';
-        populateSeriesSelect(sel, cur);
+      singleTagContainer.querySelectorAll('.single-tag-block').forEach(block => {
+        const model = block.querySelector('.tag-model-input')?.value || 'Ranger';
+        const sel = block.querySelector('.tag-series-input');
+        populateSeriesSelect(sel, model, sel?.value);
       });
     }
   }
@@ -1696,6 +1672,13 @@ document.addEventListener('DOMContentLoaded', () => {
   function bindTagBlockEvents(block) {
     const textarea = block.querySelector('.single-tag-input');
     const dimInput = block.querySelector('.tag-dim-input');
+    const modelSelect = block.querySelector('.tag-model-input');
+    const seriesSelect = block.querySelector('.tag-series-input');
+    if (modelSelect && seriesSelect) {
+      modelSelect.addEventListener('change', () => {
+        populateSeriesSelect(seriesSelect, modelSelect.value, seriesSelect.value);
+      });
+    }
     if (textarea && dimInput) {
       textarea.addEventListener('input', () => {
         const val = textarea.value;
@@ -1719,7 +1702,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (singleTagContainer) {
     singleTagContainer.querySelectorAll('.single-tag-block').forEach((block) => {
-      populateSeriesSelect(block.querySelector('.tag-series-input'), 'No Serie');
+      const model = block.querySelector('.tag-model-input')?.value || 'Ranger';
+      populateSeriesSelect(block.querySelector('.tag-series-input'), model);
       bindTagBlockEvents(block);
     });
     refreshTagBlocks();
@@ -1773,7 +1757,7 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
 
       newBlock.querySelector('.tag-model-input').value = prevModel;
-      populateSeriesSelect(newBlock.querySelector('.tag-series-input'), prevSeries);
+      populateSeriesSelect(newBlock.querySelector('.tag-series-input'), prevModel, prevSeries);
       newBlock.querySelector('.tag-type-input').value = prevType;
 
       singleTagContainer.appendChild(newBlock);
@@ -1829,7 +1813,6 @@ document.addEventListener('DOMContentLoaded', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tags: tagsPayload,
-          ocr_backend: ocrBackendSelect.value,
         }),
       });
 
