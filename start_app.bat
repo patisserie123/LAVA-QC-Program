@@ -30,5 +30,6 @@ REM 3. Boot backend and open default browser
 echo Starting QC Engine on http://localhost:8000 ...
 start "" "http://localhost:8000"
 
-python -m uvicorn server:app --host 127.0.0.1 --port 8000 --reload
+REM No --reload: on Windows it switches to an event loop that cannot launch Chromium
+python -m uvicorn server:app --host 127.0.0.1 --port 8000
 pause
