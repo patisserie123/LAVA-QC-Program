@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 import audit_service
-from audit_service import OUTPUT_DIR, run_full_audit, test_single_tag, test_tag_list
+from audit_service import OUTPUT_DIR, placements_from_report, run_full_audit, test_single_tag, test_tag_list
 from catalog import (
     CatalogConflictError,
     CatalogValidationError,
@@ -349,8 +349,7 @@ async def api_test_single_tag(req: TestTagRequest):
                     database.update_job_status(job_id, fencing_token, "CANCELLING")
                     remaining_groups = campaign_groups[group_idx:]
                     remaining_tags = sum(len(gt) for _, gt in remaining_groups)
-                    remaining_cids = ", ".join(str(cm["campaign_id"]) for cm, _ in remaining_groups)
-                    unrun_summary = f"Check was Cancelled. Remaining {remaining_tags} placement tags in campaign(s) {remaining_cids} were not run."
+                    unrun_summary = f"Check was Cancelled. Remaining {remaining_tags} placement tags were not run."
                     database.update_job_status(
                         job_id,
                         fencing_token,
@@ -415,8 +414,7 @@ async def api_test_single_tag(req: TestTagRequest):
                 except asyncio.CancelledError:
                     remaining_groups = campaign_groups[group_idx:]
                     remaining_tags = sum(len(gt) for _, gt in remaining_groups)
-                    remaining_cids = ", ".join(str(cm["campaign_id"]) for cm, _ in remaining_groups)
-                    unrun_summary = f"Check was Cancelled. Remaining {remaining_tags} placement tags in campaign(s) {remaining_cids} were not run."
+                    unrun_summary = f"Check was Cancelled. Remaining {remaining_tags} placement tags were not run."
                     database.update_job_status(
                         job_id,
                         fencing_token,
@@ -630,6 +628,64 @@ async def api_upload_excel(file: UploadFile = File(...)):
             temp_file.unlink()
 
 
+def _start_audit_job(**audit_input: Any) -> JSONResponse:
+    """Runs run_full_audit(**audit_input) in the background; 202 Accepted, or 409 if a job is active."""
+    database.init_db()
+    job_id = str(uuid.uuid4())
+    acquired, fencing_token, active_job_id = database.acquire_job_lock(
+        job_id=job_id,
+        job_type="EXCEL",
+        instance_id=INSTANCE_ID,
+        total_placements=0,
+        lease_seconds=JOB_LEASE_SECONDS,
+    )
+    if not acquired:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": f"A check is currently in progress (Job ID: {(active_job_id or '')[:8]}...). Please wait or cancel it first.",
+                "active_job_id": active_job_id,
+            },
+        )
+
+    cancel_event = asyncio.Event()
+    active_cancel_events[job_id] = cancel_event
+    job_event_signals.setdefault(job_id, asyncio.Event())
+    stop_hb = asyncio.Event()
+
+    async def worker():
+        hb_task = asyncio.create_task(_heartbeat_loop(job_id, fencing_token, stop_hb))
+
+        def on_event(event_name: str, data: dict):
+            _emit_job_event(job_id, event_name, data)
+
+        try:
+            await run_full_audit(
+                on_event=on_event,
+                cancel_event=cancel_event,
+                job_id=job_id,
+                fencing_token=fencing_token,
+                **audit_input,
+            )
+        except Exception as e:
+            database.update_job_status(job_id, fencing_token, "FAILED", verdict="FAILED")
+            _emit_job_event(job_id, "error", {"message": str(e)})
+        finally:
+            stop_hb.set()
+            hb_task.cancel()
+            try:
+                await hb_task
+            except BaseException:
+                pass
+            active_cancel_events.pop(job_id, None)
+            sig = job_event_signals.get(job_id)
+            if sig is not None:
+                sig.set()
+
+    asyncio.create_task(worker())
+    return JSONResponse(status_code=202, content={"job_id": job_id, "status": "RUNNING"})
+
+
 @app.post("/api/audit")
 async def api_start_audit(
     staged_path: str = Form(...),
@@ -662,62 +718,31 @@ async def api_start_audit(
             detail="Excel format pre-check failed:\n" + "\n".join(format_errors),
         )
 
-    database.init_db()
-    job_id = str(uuid.uuid4())
-    acquired, fencing_token, active_job_id = database.acquire_job_lock(
-        job_id=job_id,
-        job_type="EXCEL",
-        instance_id=INSTANCE_ID,
-        total_placements=0,
-        lease_seconds=JOB_LEASE_SECONDS,
+    return _start_audit_job(
+        excel_path=file_path,
+        concurrency=concurrency,
+        selected_sheets=parsed_selected_sheets,
     )
-    if not acquired:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": f"A check is currently in progress (Job ID: {(active_job_id or '')[:8]}...). Please wait or cancel it first.",
-                "active_job_id": active_job_id,
-            },
-        )
 
-    cancel_event = asyncio.Event()
-    active_cancel_events[job_id] = cancel_event
-    job_event_signals.setdefault(job_id, asyncio.Event())
-    stop_hb = asyncio.Event()
 
-    async def worker():
-        hb_task = asyncio.create_task(_heartbeat_loop(job_id, fencing_token, stop_hb))
-
-        def on_event(event_name: str, data: dict):
-            _emit_job_event(job_id, event_name, data)
-
+@app.post("/api/campaigns/{campaign_id}/rerun")
+async def api_rerun_campaign(campaign_id: int):
+    """Audits a campaign again using the tags saved in its latest complete check."""
+    for check in database.get_campaign_checks(campaign_id):
+        # Cancelled checks only hold the tags that had run
+        if check["check_result"] == "CANCELLED":
+            continue
         try:
-            await run_full_audit(
-                excel_path=file_path,
-                concurrency=concurrency,
-                on_event=on_event,
-                cancel_event=cancel_event,
-                job_id=job_id,
-                fencing_token=fencing_token,
-                selected_sheets=parsed_selected_sheets,
-            )
-        except Exception as e:
-            database.update_job_status(job_id, fencing_token, "FAILED", verdict="FAILED")
-            _emit_job_event(job_id, "error", {"message": str(e)})
-        finally:
-            stop_hb.set()
-            hb_task.cancel()
-            try:
-                await hb_task
-            except BaseException:
-                pass
-            active_cancel_events.pop(job_id, None)
-            sig = job_event_signals.get(job_id)
-            if sig is not None:
-                sig.set()
-
-    asyncio.create_task(worker())
-    return JSONResponse(status_code=202, content={"job_id": job_id, "status": "RUNNING"})
+            report = json.loads(Path(check["report_path"]).read_text(encoding="utf-8"))
+            placements = placements_from_report(report)
+        except (OSError, ValueError, KeyError):
+            continue
+        if placements:
+            return _start_audit_job(placements=placements)
+    raise HTTPException(
+        status_code=404,
+        detail="No complete check with saved tags was found for this campaign. Please import the media plan again.",
+    )
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -951,6 +976,12 @@ async def api_get_campaign(campaign_id: int):
 @app.delete("/api/campaigns/{campaign_id}")
 async def api_delete_campaign(campaign_id: int):
     """Deletes a campaign from database and removes its folder on disk."""
+    active_camp_ids, _, _ = _extract_active_job_context(database.get_active_jobs())
+    if campaign_id in active_camp_ids:
+        raise HTTPException(
+            status_code=409,
+            detail="This campaign is currently being audited. Wait for the audit to finish or cancel it first.",
+        )
     camp_dir = OUTPUT_DIR / str(campaign_id)
     if camp_dir.exists():
         shutil.rmtree(camp_dir, ignore_errors=True)

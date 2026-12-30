@@ -251,7 +251,8 @@ def render_summary(report: CheckReport) -> str:
         "# Quality Control Audit Report",
         "",
         "## Campaign Summary",
-        f"- Campaign ID: {report.campaign_id}",
+        # Tag audits run under a made-up campaign ID
+        *([f"- Campaign ID: {report.campaign_id}"] if report.check_scope != "TAG_AUDIT" else []),
         f"- Campaign Name: {report.campaign_name}",
         f"- Advertiser ID: {report.advertiser_id}",
         f"- Advertiser Name: {report.advertiser_name}",

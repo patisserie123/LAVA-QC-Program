@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Lava Digital Group — Banner QC Engine</title>
-  <link rel="stylesheet" href="/static/style.css?v=10">
+  <link rel="stylesheet" href="/static/style.css?v=13">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -187,6 +187,19 @@
         <button class="btn btn-secondary" id="btn-download-summary">Download .md</button>
         <button class="btn btn-secondary" id="btn-copy-summary">Copy Markdown</button>
         <button class="btn btn-outline" id="btn-dismiss-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATIVE IMAGE -->
+  <div id="image-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="image-modal-title">
+    <div class="modal-card image-modal-card">
+      <div class="modal-header">
+        <h3 id="image-modal-title">Creative Preview</h3>
+        <button class="modal-close" id="btn-close-image-modal" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <a id="image-modal-link" target="_blank" rel="noopener noreferrer" title="Open landing page"><img id="image-modal-img" alt="Creative screenshot"></a>
       </div>
     </div>
   </div>
@@ -475,6 +488,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

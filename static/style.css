@@ -104,9 +104,8 @@ body {
 
 .main-content {
   flex: 1;
+  min-width: 0; /* let wide tables scroll inside their card */
   padding: 24px 28px;
-  max-width: 1400px;
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -531,6 +530,19 @@ body {
   vertical-align: top;
 }
 
+/* One row per creative; dashed line between creatives of the same placement */
+.data-table .creative-row td {
+  border-top: 1px dashed var(--border-color);
+}
+
+.data-table tr:has(+ .creative-row) td:not([rowspan]) {
+  border-bottom: none;
+}
+
+.data-table a {
+  color: var(--border-focus);
+}
+
 .data-table tr:hover {
   background-color: var(--table-row-hover);
 }
@@ -722,6 +734,18 @@ body {
   display: flex;
   flex-direction: column;
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.7);
+}
+
+.image-modal-card {
+  width: auto;
+  max-width: 95vw;
+  max-height: 95vh;
+}
+
+.image-modal-card img {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
 }
 
 .modal-large {
@@ -1422,4 +1446,23 @@ body {
 .catalog-field-error {
   border-color: #ef4444 !important;
   box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35);
+}
+
+/* SMALL SCREENS */
+@media (max-width: 768px) {
+  .app-header {
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 12px;
+    position: static;
+  }
+
+  .main-content {
+    padding: 12px;
+    gap: 12px;
+  }
+
+  .card {
+    padding: 14px;
+  }
 }
