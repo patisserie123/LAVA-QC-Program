@@ -2,6 +2,9 @@
 catalog.py
 ──────────
 Official Ford Vietnam Vehicle Catalog & Alias Dictionary.
+Loads models, series, families, keywords, and aliases from `ford_catalog.json`
+as the single source of truth.
+
 Handles:
   - Canonical Model & Series resolution
   - Placement suffix parsing
@@ -11,10 +14,14 @@ Handles:
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
+
+CATALOG_PATH = Path(__file__).with_name("ford_catalog.json")
 
 
 def strip_diacritics(s: str) -> str:
@@ -22,97 +29,85 @@ def strip_diacritics(s: str) -> str:
     s = s.replace("đ", "d").replace("Đ", "D")
     return unicodedata.normalize("NFD", s).encode("ascii", "ignore").decode("utf-8")
 
-# Canonical model list
-OFFICIAL_MODELS = [
-    "Ranger",
-    "Ranger Raptor",
-    "Everest",
-    "Territory",
-    "Explorer",
-    "Transit",
-]
 
-# Canonical series list (prioritized for dropdowns)
-OFFICIAL_SERIES = [
-    "No Serie",
-    "XLS",
-    "Wildtrak",
-    "Raptor",
-    "Platinum+",
-    "Trend",
-    "New KV",
-    "Premium 16S",
-    "Premium 18S",
-    "Other Variant",
-    "Ambiente",
-    "Limited",
-    "Platinum",
-    "Premium",
-    "Sport",
-    "Stormtrak",
-    "Titanium",
-    "Titanium X",
-    "XL",
-]
+def load_catalog(path: Path = CATALOG_PATH) -> dict[str, Any]:
+    """Load the Ford catalog definition from JSON."""
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+_CATALOG: dict[str, Any] = load_catalog()
+
+DEFAULT_MODEL: str = _CATALOG["default_model"]
+DEFAULT_SERIES: str = _CATALOG["default_series"]
+
+_MODELS_META: list[dict[str, Any]] = _CATALOG["models"]
+
+# Canonical model list (all models, including hidden sub-models like Ranger Raptor)
+OFFICIAL_MODELS: list[str] = [m["name"] for m in _MODELS_META]
+
+# Models displayed in UI dropdowns
+UI_MODELS: list[str] = [m["name"] for m in _MODELS_META if m.get("ui_visible", True)]
+
+# Canonical series list (derived from unique series across all models)
+OFFICIAL_SERIES: list[str] = list(
+    dict.fromkeys(s for m in _MODELS_META for s in m["series"])
+)
 
 # Valid series options per Target Model (canonical spellings from OFFICIAL_SERIES)
-MODEL_SERIES_MAP = {
-    "Ranger": ["Wildtrak", "XLS", "Raptor"],
-    "Everest": ["Platinum+", "Other Variant"],
-    "Territory": ["No Serie"],
-    "Transit": ["Trend", "New KV", "Premium 16S", "Premium 18S"],
-    "Explorer": ["No Serie"],
+MODEL_SERIES_MAP: dict[str, list[str]] = {
+    m["name"]: list(m["series"]) for m in _MODELS_META if m.get("ui_visible", True)
 }
 
 # Maps sub-models/variants to their parent campaign model family
-MODEL_FAMILY_MAP = {
-    "Ranger Raptor": "Ranger",
+MODEL_FAMILY_MAP: dict[str, str] = {
+    m["name"]: m["family"] for m in _MODELS_META if m.get("family") and m["family"] != m["name"]
 }
 
-# Placement suffix & Series mapping
-FORD_SERIES_ALIAS_MAP = {
-    # Ranger
-    "WT": "Wildtrak",
-    "WILDTRAK": "Wildtrak",
-    "RT": "Raptor",
-    "RAPTOR": "Raptor",
-    "XLS": "XLS",
-    "XL": "XL",
-    "STORMTRAK": "Stormtrak",
-    # Everest
-    "PLATINUM+": "Platinum+",
-    "PLATINUM +": "Platinum+",
-    "PLATINUM PLUS": "Platinum+",
-    "PLATINUM": "Platinum",
-    "TITANIUM+": "Titanium+",
-    "TITANIUM PLUS": "Titanium+",
-    "TITANIUM": "Titanium",
-    "AMBIENTE": "Ambiente",
-    # Territory & Shared
-    "SPORT": "Sport",
-    "TREND": "Trend",
-    "TITANIUM X": "Titanium X",
-    "TITANIUMX": "Titanium X",
-    "LIMITED": "Limited",
-    "PREMIUM": "Premium",
-    #Transit
-    "PREMIUM 18S": "Premium 18S",
-    "PREMIUM 18S_": "Premium 18S",
-    "PREMIUM 16S": "Premium 16S",
-    "PREMIUM 16S_": "Premium 16S",
-    "New KV": "New KV",
-    # Generic / Multi-trim
-    "OTHER VARIANT": "Other Variant",
-    "OTHER VARIANTS": "Other Variant",
-    "OTHER": "Other Variant",
-    "ALL": "Other Variant",
+# Placement suffix & Series mapping (uppercase keys for case-insensitive lookup)
+FORD_SERIES_ALIAS_MAP: dict[str, str] = {
+    k.upper(): v for k, v in _CATALOG["series_aliases"].items()
 }
+
+# Ordered (keyword, canonical_model) pairs for model detection
+_MODEL_KEYWORDS: list[tuple[str, str]] = [
+    (kw.lower(), m["name"])
+    for m in _MODELS_META
+    for kw in m.get("keywords", [])
+]
+
+
+def get_catalog_payload() -> dict[str, Any]:
+    """Return the JSON-serializable catalog payload for API consumers."""
+    return {
+        "default_model": DEFAULT_MODEL,
+        "default_series": DEFAULT_SERIES,
+        "models": UI_MODELS,
+        "series": OFFICIAL_SERIES,
+        "by_model": MODEL_SERIES_MAP,
+    }
+
+
+def _match_model(text: str) -> Optional[str]:
+    """Match a canonical Ford model name using keywords from ford_catalog.json."""
+    lower = text.lower()
+    for keyword, model_name in _MODEL_KEYWORDS:
+        if keyword in lower:
+            return model_name
+    return None
+
 
 # Regex to detect series from placement name
 # Placements often look like:
 # 'f_vn_t1_ranger_oct26_ds_300x600_cpl_raq-XLS'
 # 'f_vn_t1_ranger_oct26_ds_970x250_cpl_raq-WT'
+# 'f_vn_t2_everest_sustain_u704_970x250_cpl_LAVA_RAQ_Platinum+_New tag'
 # '..._RAQ_other variant'
+AFTER_CAMPAIGN_TYPE_PATTERN = re.compile(
+    r"[_\-](?:raq|td)[_\-](.+)$",
+    re.IGNORECASE,
+)
+
 SERIES_SUFFIX_PATTERN = re.compile(
     r"[_\-](?:raq|td)?[_\-]?([a-zA-Z0-9\+\s]+)$",
     re.IGNORECASE,
@@ -138,6 +133,7 @@ CTA_TD_PATTERNS = [
     r"book\s*(?:a\s*)?test\s*drive",
 ]
 
+
 def resolve_series(placement_name: str) -> tuple[Optional[str], Optional[str]]:
     """
     Given a placement name, extracts (raw_series, canonical_series).
@@ -149,7 +145,19 @@ def resolve_series(placement_name: str) -> tuple[Optional[str], Optional[str]]:
     if re.search(r"other[\s_]*variants?", clean_name, re.IGNORECASE):
         return ("other variant", "Other Variant")
 
-    # Try suffix match
+    # Step 2: Check everything after RAQ_/RAQ-/TD_/TD-
+    after_match = AFTER_CAMPAIGN_TYPE_PATTERN.search(clean_name)
+    if after_match:
+        raw_after = after_match.group(1).strip()
+        canonical = FORD_SERIES_ALIAS_MAP.get(raw_after.upper())
+        if canonical:
+            return (raw_after, canonical)
+        for key in sorted(FORD_SERIES_ALIAS_MAP.keys(), key=len, reverse=True):
+            pattern = rf"(?:[_\-\s]|^){re.escape(key)}(?:[_\-\s]|$)"
+            if re.search(pattern, raw_after, re.IGNORECASE):
+                return (key, FORD_SERIES_ALIAS_MAP[key])
+
+    # Fallback suffix match when no RAQ_/TD_ marker is present
     match = SERIES_SUFFIX_PATTERN.search(clean_name)
     if match:
         raw = match.group(1).strip()
@@ -158,7 +166,7 @@ def resolve_series(placement_name: str) -> tuple[Optional[str], Optional[str]]:
             return (raw, canonical)
 
     # Secondary check: search anywhere in name for known tokens
-    # Sort keys by length descending so TITANIUM+ matches before TITANIUM
+    # Sort keys by length descending so longer tokens match before shorter prefixes
     for key in sorted(FORD_SERIES_ALIAS_MAP.keys(), key=len, reverse=True):
         pattern = rf"(?:[_\-\s]|^){re.escape(key)}(?:[_\-\s]|$)"
         if re.search(pattern, clean_name, re.IGNORECASE):
@@ -185,20 +193,8 @@ def detect_target_model(name: str) -> str:
     Infers target vehicle model from campaign name or placement name.
     Returns 'undefined' if unable to determine.
     """
-    lower = name.lower()
-    if "raptor" in lower:
-        return "Ranger Raptor"
-    if "ranger" in lower:
-        return "Ranger"
-    if "everest" in lower:
-        return "Everest"
-    if "territory" in lower:
-        return "Territory"
-    if "explorer" in lower:
-        return "Explorer"
-    if "transit" in lower:
-        return "Transit"
-    return "undefined"
+    matched = _match_model(name)
+    return matched if matched else "undefined"
 
 
 def has_cta_match(text: str, campaign_type: str) -> bool:
@@ -284,22 +280,8 @@ def parse_landing_page(url: Optional[str]) -> dict[str, Optional[str]]:
     raw_models = query.get("model", [])
     if raw_models:
         raw_model = unquote(raw_models[0]).strip()
-        # Canonicalize model
-        lower_m = raw_model.lower()
-        if "raptor" in lower_m:
-            result["model"] = "Ranger Raptor"
-        elif "ranger" in lower_m:
-            result["model"] = "Ranger"
-        elif "everest" in lower_m:
-            result["model"] = "Everest"
-        elif "territory" in lower_m:
-            result["model"] = "Territory"
-        elif "explorer" in lower_m:
-            result["model"] = "Explorer"
-        elif "transit" in lower_m:
-            result["model"] = "Transit"
-        else:
-            result["model"] = raw_model
+        matched = _match_model(raw_model)
+        result["model"] = matched if matched else raw_model
 
     # Extract series query
     raw_series = query.get("series", [])

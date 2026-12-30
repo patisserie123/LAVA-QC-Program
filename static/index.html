@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Lava Digital Group — Banner QC Engine</title>
-  <link rel="stylesheet" href="/static/style.css?v=8">
+  <link rel="stylesheet" href="/static/style.css?v=9">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -20,7 +20,10 @@
       </div>
     </div>
     <div class="header-actions" style="display:flex;align-items:center;gap:12px;">
-      <button id="btn-gemini-api-key" type="button" class="btn btn-secondary" style="background:#2d3748;color:#fff;border:1px solid var(--border-color);padding:6px 12px;font-size:0.82rem;" title="View or change Gemini API Key">
+      <button id="btn-theme-toggle" type="button" class="btn btn-secondary btn-theme-toggle" title="Switch between Dark and Light mode">
+        🌙 Dark
+      </button>
+      <button id="btn-gemini-api-key" type="button" class="btn btn-secondary" style="background:var(--bg-surface-elevated);color:var(--text-main);border:1px solid var(--border-color);padding:6px 12px;font-size:0.82rem;" title="View or change Gemini API Key">
         🔑 API Key
       </button>
     </div>
@@ -82,19 +85,11 @@
                 </div>
                 <div class="option-field">
                   <label>Target Model:</label>
-                  <select class="tag-model-input">
-                    <option value="Ranger" selected>Ranger</option>
-                    <option value="Everest">Everest</option>
-                    <option value="Territory">Territory</option>
-                    <option value="Transit">Transit</option>
-                    <option value="Explorer">Explorer</option>
-                  </select>
+                  <select class="tag-model-input"></select>
                 </div>
                 <div class="option-field">
                   <label>Series:</label>
-                  <select class="tag-series-input">
-                    <option value="No Serie" selected>No Serie</option>
-                  </select>
+                  <select class="tag-series-input"></select>
                 </div>
                 <div class="option-field">
                   <label>Type:</label>

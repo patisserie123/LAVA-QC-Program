@@ -708,15 +708,14 @@ async def run_full_audit(
             fail_warning = sum(1 for p in final_placements if p.verdict == "FAIL_WARNING")
 
             cancellation_notice: Optional[str] = None
+            check_scope = "FULL"
             if was_cancelled:
                 overall_verdict = "CANCELLED"
-                check_scope = "PARTIAL" if total < len(c_placements) else "FULL"
                 if unrun_parts:
                     cancellation_notice = f"Check was Cancelled. Remaining {', '.join(unrun_parts)} were not run."
                 else:
                     cancellation_notice = "Check was Cancelled."
             else:
-                check_scope = "FULL"
                 has_fail = (failed_only + fail_warning) > 0
                 has_warn = (warning_only + fail_warning) > 0
                 if has_fail and has_warn:

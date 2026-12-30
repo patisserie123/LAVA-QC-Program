@@ -363,7 +363,7 @@ def test_gemini_uses_structured_json_config(monkeypatch):
 
     def fake_generate(model, contents, config=None):
         captured_configs.append(config)
-        return MagicMock(parsed=ocr_service._GeminiOCRPayload(lines=["RAPTOR", "Nhận Báo Giá"]), text=None)
+        return MagicMock(parsed=ocr_service._GeminiOCRPayload(phrases=["RAPTOR", "Nhận Báo Giá"]), text=None)
 
     fake_client.models.generate_content.side_effect = fake_generate
 
@@ -383,11 +383,11 @@ def test_parse_gemini_ocr_response_priority_and_legacy_fallback(caplog):
     import ocr_service
 
     # Priority 1: JSON text with generic placeholder filtered out
-    resp_json = MagicMock(parsed=None, text='{"lines": ["  WILDTRAK  ", "text", "", "Nhận Báo Giá"]}')
+    resp_json = MagicMock(parsed=None, text='{"phrases": ["  WILDTRAK  ", "text", "", "Nhận Báo Giá"]}')
     assert ocr_service._parse_gemini_ocr_response(resp_json) == ["WILDTRAK", "Nhận Báo Giá"]
 
     # Priority 1: All generic placeholders -> empty list
-    resp_generic = MagicMock(parsed=None, text='{"lines": ["text", "Text"]}')
+    resp_generic = MagicMock(parsed=None, text='{"phrases": ["text", "Text"]}')
     assert ocr_service._parse_gemini_ocr_response(resp_generic) == []
 
     # Priority 2: Legacy box_2d/label array logs warning and drops generic "text"

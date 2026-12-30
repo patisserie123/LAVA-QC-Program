@@ -1,7 +1,7 @@
 """
 qc_engine.py
 ────────────
-The 6-Point Quality Control Validation Engine.
+The 8-Point Quality Control Validation Engine.
 Runs validation checks in one unified pass and reports all independent failures at once.
 """
 

@@ -154,7 +154,7 @@ async def test_audit_cancellation_writes_partial_report(tmp_path, monkeypatch):
         )
 
     assert report["check_result"] == "CANCELLED"
-    assert report["check_scope"] == "PARTIAL"
+    assert report["check_scope"] == "FULL"
     assert report["summary"]["total_placements"] == 2
     assert len(report["placements"]) == 2
     assert any(n == "cancelled" for n, _ in events_captured)

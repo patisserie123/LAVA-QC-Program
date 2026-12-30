@@ -30,19 +30,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const tagTestStatus = document.getElementById('tag-test-status');
   const tagTestPct = document.getElementById('tag-test-pct');
   const tagTestProgressFill = document.getElementById('tag-test-progress-fill');
-  let officialSeriesList = [
-    'No Serie', 'XLS', 'Wildtrak', 'Raptor', 'Platinum+', 'Trend',
-    'New KV', 'Premium 16S', 'Premium 18S', 'Other Variant',
-    'Ambiente', 'Limited', 'Platinum', 'Premium', 'Sport',
-    'Stormtrak', 'Titanium', 'Titanium X', 'XL',
-  ];
-  let seriesByModelMap = {
-    Ranger: ['Wildtrak', 'XLS', 'Raptor'],
-    Everest: ['Platinum+', 'Other Variant'],
-    Territory: ['No Serie'],
-    Transit: ['Trend', 'New KV', 'Premium 16S', 'Premium 18S'],
-    Explorer: ['No Serie'],
-  };
+  let defaultModel = 'Ranger';
+  let defaultSeries = 'XLS';
+  let officialModelsList = [];
+  let officialSeriesList = [];
+  let seriesByModelMap = {};
 
   // Job Warning / Conflict Modal Elements
   const activeJobWarningModal = document.getElementById('active-job-warning-modal');
@@ -1096,9 +1088,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const header = document.createElement('div');
     header.className = 'series-group-header';
+    header.title = 'Click to expand or collapse this series';
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'series-group-title-wrap';
+
+    const chevron = document.createElement('span');
+    chevron.className = 'series-group-chevron';
+    chevron.textContent = '▾';
 
     const title = document.createElement('strong');
     title.textContent = seriesName;
@@ -1107,8 +1104,13 @@ document.addEventListener('DOMContentLoaded', () => {
     countPill.className = 'tag-count-pill';
     countPill.textContent = '0 tags';
 
+    titleWrap.appendChild(chevron);
     titleWrap.appendChild(title);
     titleWrap.appendChild(countPill);
+
+    header.addEventListener('click', () => {
+      group.classList.toggle('collapsed');
+    });
 
     const verdictBadge = document.createElement('span');
     verdictBadge.className = 'verdict-badge pending';
@@ -1129,7 +1131,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <th>Size</th>
           <th>Series</th>
           <th>Load</th>
-          <th>Safety</th>
+          <th>IAS Brand Safety</th>
           <th>Creatives</th>
           <th>Failure / Warning Details</th>
         </tr>
@@ -1530,14 +1532,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Load status
     const loadStatus = p.pre_check_passed
-      ? (p.creatives && p.creatives.length > 0 ? '✅ 200' : '❌ Blank')
+      ? (p.creatives && p.creatives.length > 0 ? '✅' : '❌')
       : '⚠️ Skip';
 
     // Safety status
     let safetyStatus = '—';
     if (p.creatives && p.creatives.length > 0) {
       const allSafe = p.creatives.every((c) => c.adsafe_observed);
-      safetyStatus = allSafe ? '✅ YES' : '❌ NO';
+      safetyStatus = allSafe ? '✅' : '❌';
     }
 
     // Creatives summary (includes Landing Page URL & Extracted Text specifics)
@@ -1555,8 +1557,10 @@ document.addEventListener('DOMContentLoaded', () => {
             extra += `<br><span style="color:var(--brand);font-size:0.72rem;word-break:break-all;"><strong>URL:</strong> ${c.landing_page_url}</span>`;
           }
           if (c.extracted_texts && c.extracted_texts.length > 0) {
-            const txtPreview = c.extracted_texts.map(t => `"${t}"`).join(', ');
-            extra += `<br><span style="color:#4a5568;font-size:0.72rem;"><strong>Text:</strong> ${txtPreview}</span>`;
+            const listItems = c.extracted_texts
+              .map((t) => `<li>"${escapeHtml(String(t))}"</li>`)
+              .join('');
+            extra += `<div class="extracted-text-block"><strong>Text:</strong><ul class="extracted-text-list">${listItems}</ul></div>`;
           }
           return extra;
         })
@@ -1585,7 +1589,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const folderPathHtml = p.folder_path
-      ? `<div class="muted-text" style="font-size:0.7rem;font-family:monospace;margin-top:2px;color:#64748b;" title="Local disk directory">📁 ${p.folder_path}</div>`
+      ? `<div class="placement-folder-path" title="Local disk directory">📁 ${p.folder_path}</div><button type="button" class="btn-copy-tag" data-folder="${escapeHtml(p.folder_path)}">📋 Copy JS Tag</button>`
       : '';
 
     tr.innerHTML = `
@@ -1625,11 +1629,35 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function populateModelSelect(selectEl, selectedValue) {
+    if (!selectEl) return;
+    const models = officialModelsList.length > 0 ? officialModelsList : Object.keys(seriesByModelMap);
+    selectEl.innerHTML = '';
+    models.forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      selectEl.appendChild(opt);
+    });
+    if (selectedValue && models.includes(selectedValue)) {
+      selectEl.value = selectedValue;
+    } else if (defaultModel && models.includes(defaultModel)) {
+      selectEl.value = defaultModel;
+    } else if (models.length > 0) {
+      selectEl.value = models[0];
+    }
+  }
+
   async function loadOfficialSeries() {
     try {
       const res = await fetch('/api/catalog/series');
       if (res.ok) {
         const data = await res.json();
+        if (data.default_model) defaultModel = data.default_model;
+        if (data.default_series) defaultSeries = data.default_series;
+        if (Array.isArray(data.models) && data.models.length > 0) {
+          officialModelsList = data.models;
+        }
         if (Array.isArray(data.series) && data.series.length > 0) {
           officialSeriesList = data.series;
         }
@@ -1638,13 +1666,15 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
     } catch (e) {
-      console.warn('Could not load series catalog, using fallback list:', e);
+      console.warn('Could not load catalog:', e);
     }
     if (singleTagContainer) {
       singleTagContainer.querySelectorAll('.single-tag-block').forEach(block => {
-        const model = block.querySelector('.tag-model-input')?.value || 'Ranger';
+        const modelSel = block.querySelector('.tag-model-input');
+        populateModelSelect(modelSel, modelSel?.value || defaultModel);
+        const model = modelSel?.value || defaultModel;
         const sel = block.querySelector('.tag-series-input');
-        populateSeriesSelect(sel, model, sel?.value);
+        populateSeriesSelect(sel, model, sel?.value || defaultSeries);
       });
     }
   }
@@ -1714,8 +1744,8 @@ document.addEventListener('DOMContentLoaded', () => {
     btnAddTag.addEventListener('click', () => {
       const blocks = Array.from(singleTagContainer.querySelectorAll('.single-tag-block'));
       const lastBlock = blocks[blocks.length - 1];
-      const prevModel = lastBlock?.querySelector('.tag-model-input')?.value || 'Ranger';
-      const prevSeries = lastBlock?.querySelector('.tag-series-input')?.value || 'No Serie';
+      const prevModel = lastBlock?.querySelector('.tag-model-input')?.value || defaultModel;
+      const prevSeries = lastBlock?.querySelector('.tag-series-input')?.value || defaultSeries;
       const prevType = lastBlock?.querySelector('.tag-type-input')?.value || 'RAQ';
 
       const newBlock = document.createElement('div');
@@ -1733,13 +1763,7 @@ document.addEventListener('DOMContentLoaded', () => {
           </div>
           <div class="option-field">
             <label>Target Model:</label>
-            <select class="tag-model-input">
-              <option value="Ranger">Ranger</option>
-              <option value="Everest">Everest</option>
-              <option value="Territory">Territory</option>
-              <option value="Transit">Transit</option>
-              <option value="Explorer">Explorer</option>
-            </select>
+            <select class="tag-model-input"></select>
           </div>
           <div class="option-field">
             <label>Series:</label>
@@ -1756,7 +1780,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `;
 
-      newBlock.querySelector('.tag-model-input').value = prevModel;
+      populateModelSelect(newBlock.querySelector('.tag-model-input'), prevModel);
       populateSeriesSelect(newBlock.querySelector('.tag-series-input'), prevModel, prevSeries);
       newBlock.querySelector('.tag-type-input').value = prevType;
 
@@ -2449,6 +2473,71 @@ document.addEventListener('DOMContentLoaded', () => {
       executeStorageCleanup('delete_all', true);
     });
   }
+
+  // ─────────────────────────────────────────────────────────────
+  // THEME TOGGLE (DARK / LIGHT)
+  // ─────────────────────────────────────────────────────────────
+  const btnThemeToggle = document.getElementById('btn-theme-toggle');
+  function applyTheme(theme) {
+    const mode = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = mode;
+    if (btnThemeToggle) {
+      btnThemeToggle.textContent = mode === 'light' ? '☀️ Light' : '🌙 Dark';
+    }
+    try {
+      localStorage.setItem('qc_theme', mode);
+    } catch (_) {}
+  }
+
+  let savedTheme = 'dark';
+  try {
+    savedTheme = localStorage.getItem('qc_theme') || 'dark';
+  } catch (_) {}
+  applyTheme(savedTheme);
+
+  if (btnThemeToggle) {
+    btnThemeToggle.addEventListener('click', () => {
+      const current = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+      applyTheme(current === 'light' ? 'dark' : 'light');
+    });
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // COPY JS TAG BUTTON (DELEGATED)
+  // ─────────────────────────────────────────────────────────────
+  document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.btn-copy-tag');
+    if (!btn) return;
+    e.stopPropagation();
+    const folder = btn.dataset.folder;
+    if (!folder) return;
+
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    try {
+      const res = await fetch(`/api/placements/tag?folder=${encodeURIComponent(folder)}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      await navigator.clipboard.writeText(data.tag || '');
+      btn.textContent = '✓ Copied!';
+      btn.classList.add('copied');
+      setTimeout(() => {
+        btn.textContent = originalText;
+        btn.classList.remove('copied');
+        btn.disabled = false;
+      }, 1500);
+    } catch (err) {
+      btn.textContent = '❌ Copy failed';
+      btn.title = err.message;
+      setTimeout(() => {
+        btn.textContent = originalText;
+        btn.disabled = false;
+      }, 2000);
+    }
+  });
 
   // Initial load
   loadCampaignsTree();

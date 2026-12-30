@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from PIL import Image
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
@@ -385,14 +385,24 @@ def _classify_gemini_error(exc: Exception) -> tuple[str, str, Optional[float]]:
 
 
 class _GeminiOCRPayload(BaseModel):
-    lines: list[str]
+    phrases: list[str] = Field(
+        description=(
+            "Complete, meaningful text phrases extracted from the image. "
+            "Merge text that belongs to the same offer, headline, vehicle name, "
+            "CTA button, disclaimer, or slogan even if split across lines, sizes, colors, or positions. "
+            "Keep independently meaningful elements as separate entries."
+        )
+    )
 
 
 _GEMINI_OCR_PROMPT = """Transcribe all readable text visible in the provided image.
 Requirements:
 - Capture every visible text element, including small disclaimers, brand names, slogans, and CTA buttons.
 - Preserve the original spelling, Vietnamese diacritics, capitalization, and punctuation.
-- Keep each visually distinct text line as a separate entry.
+- Group text based on meaning rather than visual line breaks, font sizes, colours, or positioning. Merge adjacent or wrapped text that forms one complete phrase (e.g., an offer, interest rate and unit, vehicle model and trim, CTA button label, disclaimer, or slogan).
+- Do NOT split a single meaningful phrase into separate entries just because it wraps onto multiple lines or uses different styling.
+- Keep independently meaningful elements as separate entries (for example, do not merge a promo offer with a vehicle name, disclaimer, CTA button, or brand slogan).
+- Examples of properly grouped phrases: "5 NĂM BẢO HÀNH", "Tìm Hiểu Thêm & Nhận Báo Giá", "Chương trình áp dụng theo điều khoản và điều kiện.", "Đăng Ký Nhận Báo Giá", "READY SET Ford", "ƯU ĐÃI LÊN ĐẾN 100% LỆ PHÍ TRƯỚC BẠ", "NÂNG CẤP LOGO PHÁT SÁNG", "KHÔNG GÌ CHẤT NHƯ RANGER", "Bảo hành 5 năm/150.000 km", "TẶNG 2 NĂM BẢO HIỂM VẬT CHẤT", "ƯU ĐÃI LÃI SUẤT CHỈ TỪ 6.9% / NĂM", "RANGER WILDTRAK 2.0L".
 - Do not describe the image or identify text locations.
 - Do not replace unreadable text with generic labels such as "text".
 - Do not invent or infer text that cannot be read."""
@@ -429,26 +439,31 @@ def _parse_gemini_ocr_response(response: Any) -> list[str]:
     # Priority 1: Structured response.parsed
     parsed = getattr(response, "parsed", None)
     if isinstance(parsed, _GeminiOCRPayload):
-        return _clean_ocr_lines(parsed.lines)
-    if isinstance(parsed, dict) and isinstance(parsed.get("lines"), list):
-        if all(isinstance(x, str) for x in parsed["lines"]):
-            return _clean_ocr_lines(parsed["lines"])
+        return _clean_ocr_lines(parsed.phrases)
+    if isinstance(parsed, dict):
+        for key in ("phrases", "lines"):
+            val = parsed.get(key)
+            if isinstance(val, list) and all(isinstance(x, str) for x in val):
+                return _clean_ocr_lines(val)
 
     raw_text = getattr(response, "text", None) or ""
     cleaned_text = _strip_markdown_fences(raw_text)
     if not cleaned_text:
         return []
 
-    # Priority 1 (JSON text): {"lines": [...]}
+    # Priority 1 (JSON text): {"phrases": [...]} (with legacy {"lines": [...]} fallback)
     try:
         data = json.loads(cleaned_text)
     except (json.JSONDecodeError, TypeError, ValueError):
         data = None
 
-    if isinstance(data, dict) and isinstance(data.get("lines"), list):
-        if all(isinstance(x, str) for x in data["lines"]):
-            return _clean_ocr_lines(data["lines"])
-        return []
+    if isinstance(data, dict):
+        for key in ("phrases", "lines"):
+            val = data.get(key)
+            if isinstance(val, list):
+                if all(isinstance(x, str) for x in val):
+                    return _clean_ocr_lines(val)
+                return []
 
     # Priority 2: Legacy compatibility for [{"box_2d": [...], "label": "..."}] arrays
     if isinstance(data, list) and any(isinstance(item, dict) and "label" in item for item in data):

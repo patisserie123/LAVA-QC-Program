@@ -2,11 +2,15 @@
   --bg-primary: #0f141c;
   --bg-surface: #192231;
   --bg-surface-elevated: #212c3f;
+  --bg-hover: #28354c;
+  --table-row-hover: rgba(255, 255, 255, 0.02);
   --border-color: #2b394f;
   --border-focus: #3b82f6;
   --text-main: #f3f4f6;
   --text-muted: #9ca3af;
   --text-subtle: #6b7280;
+  --text-extracted: #e2e8f0;
+  --text-folder: #94a3b8;
   --primary: #2563eb;
   --primary-hover: #1d4ed8;
   --success: #10b981;
@@ -19,6 +23,22 @@
   --font-mono: 'JetBrains Mono', monospace;
   --radius: 8px;
   --shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
+}
+
+[data-theme="light"] {
+  --bg-primary: #f1f5f9;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #f8fafc;
+  --bg-hover: #e2e8f0;
+  --table-row-hover: rgba(15, 23, 42, 0.04);
+  --border-color: #cbd5e1;
+  --border-focus: #2563eb;
+  --text-main: #0f172a;
+  --text-muted: #475569;
+  --text-subtle: #64748b;
+  --text-extracted: #1e293b;
+  --text-folder: #475569;
+  --shadow: 0 4px 6px -1px rgba(15, 23, 42, 0.08), 0 2px 4px -2px rgba(15, 23, 42, 0.06);
 }
 
 * {
@@ -130,7 +150,7 @@ body {
   padding: 36px 20px;
   text-align: center;
   cursor: pointer;
-  background-color: rgba(25, 34, 49, 0.5);
+  background-color: var(--bg-surface-elevated);
   transition: all 0.2s ease;
 }
 
@@ -145,7 +165,7 @@ body {
 }
 
 .dropzone-text strong {
-  color: #fff;
+  color: var(--text-main);
 }
 
 .dropzone-text span {
@@ -305,7 +325,7 @@ body {
   color: var(--text-main);
 }
 .btn-secondary:hover {
-  background-color: #2a374e;
+  background-color: var(--bg-hover);
 }
 
 .btn-outline {
@@ -512,13 +532,13 @@ body {
 }
 
 .data-table tr:hover {
-  background-color: rgba(255, 255, 255, 0.02);
+  background-color: var(--table-row-hover);
 }
 
 .table-placement-cell strong {
   font-family: var(--font-mono);
   font-size: 0.85rem;
-  color: #fff;
+  color: var(--text-main);
 }
 
 .table-failure-list {
@@ -571,7 +591,7 @@ body {
 }
 
 .tree-node-header:hover {
-  background-color: #28354c;
+  background-color: var(--bg-hover);
 }
 
 .tree-node-body {
@@ -605,7 +625,7 @@ body {
 }
 
 .live-campaign-header:hover {
-  background-color: #28354c;
+  background-color: var(--bg-hover);
 }
 
 .live-campaign-meta {
@@ -783,7 +803,7 @@ body {
 }
 
 .check-node-header:hover {
-  background-color: #28354c;
+  background-color: var(--bg-hover);
 }
 
 .check-node-meta {
@@ -1027,4 +1047,89 @@ body {
   margin-top: 10px;
   display: flex;
   justify-content: flex-start;
+}
+
+/* Theme Toggle */
+.btn-theme-toggle {
+  background: var(--bg-surface-elevated);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  padding: 6px 12px;
+  font-size: 0.82rem;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.btn-theme-toggle:hover {
+  border-color: var(--border-focus);
+}
+
+/* Series Accordion */
+.series-group-header {
+  cursor: pointer;
+  user-select: none;
+}
+
+.series-group-chevron {
+  display: inline-block;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  margin-right: 4px;
+}
+
+.series-group.collapsed .series-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.series-group.collapsed .table-responsive {
+  display: none;
+}
+
+/* Extracted Text (high contrast, bulleted list) */
+.extracted-text-block {
+  margin-top: 4px;
+  color: var(--text-extracted);
+  font-size: 0.72rem;
+}
+
+.extracted-text-list {
+  margin: 2px 0 0 16px;
+  padding: 0;
+  list-style: disc;
+  color: var(--text-extracted);
+}
+
+.extracted-text-list li {
+  margin-bottom: 1px;
+}
+
+/* Placement folder & Copy JS Tag button */
+.placement-folder-path {
+  font-size: 0.7rem;
+  font-family: var(--font-mono);
+  margin-top: 2px;
+  color: var(--text-folder);
+}
+
+.btn-copy-tag {
+  margin-top: 5px;
+  padding: 3px 8px;
+  font-size: 0.7rem;
+  font-family: var(--font-sans);
+  background: var(--bg-surface-elevated);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.btn-copy-tag:hover {
+  border-color: var(--border-focus);
+}
+
+.btn-copy-tag.copied {
+  border-color: var(--success);
+  color: var(--success);
 }

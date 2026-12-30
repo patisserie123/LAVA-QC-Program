@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from typing import Any, Optional
@@ -34,7 +35,7 @@ from pydantic import BaseModel
 
 import audit_service
 from audit_service import OUTPUT_DIR, run_full_audit, test_single_tag, test_tag_list
-from catalog import MODEL_SERIES_MAP, OFFICIAL_SERIES
+from catalog import get_catalog_payload
 from config import (
     JOB_HEARTBEAT_INTERVAL_SECONDS,
     JOB_LEASE_SECONDS,
@@ -163,11 +164,8 @@ async def _heartbeat_loop(job_id: str, fencing_token: int, stop_event: asyncio.E
 
 @app.get("/api/catalog/series")
 async def api_get_series():
-    """Returns the prioritized list of official Ford series and per-model mapping."""
-    return {
-        "series": OFFICIAL_SERIES,
-        "by_model": MODEL_SERIES_MAP,
-    }
+    """Returns the official Ford catalog (models, series, per-model map, and defaults)."""
+    return get_catalog_payload()
 
 
 @app.post("/api/test-tag")
@@ -1298,3 +1296,42 @@ async def api_delete_gemini_key():
         env_path.write_text(("\n".join(new_lines) + "\n") if new_lines else "", encoding="utf-8")
 
     return {"status": "ok", "configured": False}
+
+
+@app.get("/api/placements/tag")
+async def api_get_placement_tag(folder: str):
+    """Returns the raw JS tag for a placement from report_*.json (with tag.html fallback)."""
+    raw = (folder or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Missing folder parameter")
+    target_dir = (BASE_DIR / raw).resolve()
+    if not _is_within_output_dir(target_dir):
+        raise HTTPException(status_code=403, detail="Folder path is outside output directory")
+
+    # Primary source: report_*.json in parent check directory
+    parent_dir = target_dir.parent
+    if _is_within_output_dir(parent_dir) and parent_dir.is_dir():
+        for report_file in sorted(parent_dir.glob("report_*.json")):
+            try:
+                data = json.loads(report_file.read_text(encoding="utf-8"))
+                for placement in data.get("placements", []):
+                    pid_match = str(placement.get("placement_id", "")) == target_dir.name
+                    tag_path_raw = placement.get("tag_path") or ""
+                    path_match = bool(tag_path_raw) and Path(tag_path_raw).parent.resolve() == target_dir
+                    if pid_match or path_match:
+                        tag_html = (placement.get("tag_html") or "").strip()
+                        if tag_html:
+                            return {"tag": tag_html}
+            except Exception:
+                continue
+
+    # Fallback source: tag.html inside target_dir
+    tag_file = target_dir / "tag.html"
+    if tag_file.is_file():
+        html = tag_file.read_text(encoding="utf-8")
+        match = re.search(r"<body[^>]*>(.*?)</body>", html, re.IGNORECASE | re.DOTALL)
+        tag = (match.group(1) if match else html).strip()
+        if tag:
+            return {"tag": tag}
+
+    raise HTTPException(status_code=404, detail="JS tag not found for this placement")
