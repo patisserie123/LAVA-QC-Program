@@ -51,16 +51,6 @@
         "Premium 16S",
         "Premium 18S"
       ]
-    },
-    {
-      "name": "Explorer",
-      "ui_visible": true,
-      "keywords": [
-        "explorer"
-      ],
-      "series": [
-        "No Serie"
-      ]
     }
   ],
   "series_aliases": {
