@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Lava Digital Group — Banner QC Engine</title>
-  <link rel="stylesheet" href="/static/style.css?v=9">
+  <link rel="stylesheet" href="/static/style.css?v=10">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -22,6 +22,9 @@
     <div class="header-actions" style="display:flex;align-items:center;gap:12px;">
       <button id="btn-theme-toggle" type="button" class="btn btn-secondary btn-theme-toggle" title="Switch between Dark and Light mode">
         🌙 Dark
+      </button>
+      <button id="btn-catalog-editor" type="button" class="btn btn-secondary" style="background:var(--bg-surface-elevated);color:var(--text-main);border:1px solid var(--border-color);padding:6px 12px;font-size:0.82rem;" title="View or edit Ford catalog (ford_catalog.json)">
+        📋 Catalog
       </button>
       <button id="btn-gemini-api-key" type="button" class="btn btn-secondary" style="background:var(--bg-surface-elevated);color:var(--text-main);border:1px solid var(--border-color);padding:6px 12px;font-size:0.82rem;" title="View or change Gemini API Key">
         🔑 API Key
@@ -390,6 +393,88 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=11"></script>
+  <!-- MODAL: CATALOG EDITOR -->
+  <div id="catalog-editor-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-card catalog-modal-card">
+      <div class="modal-header">
+        <h3>Ford Catalog Editor (<code>ford_catalog.json</code>)</h3>
+        <button type="button" class="modal-close" id="btn-close-catalog-modal">&times;</button>
+      </div>
+      <div class="modal-body catalog-modal-body">
+        <div class="catalog-tabs" role="tablist">
+          <button type="button" class="catalog-tab active" data-mode="form" id="catalog-tab-form">Form View</button>
+          <button type="button" class="catalog-tab" data-mode="json" id="catalog-tab-json">Raw JSON</button>
+        </div>
+
+        <div id="catalog-active-job-banner" class="catalog-status catalog-status-warning" style="display: none;">
+          An audit is currently running. Changes saved now apply to new audits; in-flight audits may finish against the updated catalog.
+        </div>
+
+        <div id="catalog-status-banner" class="catalog-status" style="display: none;"></div>
+
+        <!-- FORM VIEW -->
+        <div id="catalog-form-view">
+          <div class="catalog-note-banner">
+            <div><strong>Model ordering matters:</strong> Detection checks keywords from top to bottom. Keep more specific models above broader ones (for example, keep <code>Ranger Raptor</code> above <code>Ranger</code>).</div>
+            <div style="margin-top:6px;"><strong>UI Visible:</strong> Models with <code>UI Visible</code> checked can be selected in the dropdowns for tag audits. Unchecked models are hidden from dropdowns but still used for automatic detection.</div>
+          </div>
+
+          <div class="catalog-section">
+            <h4 class="catalog-section-title">Defaults</h4>
+            <div class="catalog-defaults-grid">
+              <div class="option-field">
+                <label for="catalog-default-model">Default Model</label>
+                <select id="catalog-default-model"></select>
+              </div>
+              <div class="option-field">
+                <label for="catalog-default-series">Default Series</label>
+                <select id="catalog-default-series"></select>
+              </div>
+            </div>
+          </div>
+
+          <div class="catalog-section">
+            <div class="catalog-section-header">
+              <h4 class="catalog-section-title">Models</h4>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-catalog-add-model">+ Add Model</button>
+            </div>
+            <div id="catalog-models-list" class="catalog-models-list"></div>
+          </div>
+
+          <div class="catalog-section">
+            <div class="catalog-section-header">
+              <h4 class="catalog-section-title">Series Aliases</h4>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-catalog-add-alias">+ Add Alias</button>
+            </div>
+            <table class="catalog-aliases-table">
+              <thead>
+                <tr>
+                  <th>Alias Key (uppercase)</th>
+                  <th>Canonical Series</th>
+                  <th style="width: 48px;"></th>
+                </tr>
+              </thead>
+              <tbody id="catalog-aliases-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- RAW JSON VIEW -->
+        <div id="catalog-json-view" style="display: none;">
+          <textarea id="catalog-raw-json" class="catalog-json-textarea" spellcheck="false"></textarea>
+          <div id="catalog-json-syntax-status" class="catalog-json-syntax-status">Valid JSON</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-catalog-reload" class="btn btn-outline">Reload / Reset</button>
+        <div style="margin-left:auto;display:flex;gap:8px;">
+          <button type="button" id="btn-catalog-cancel" class="btn btn-outline">Cancel</button>
+          <button type="button" id="btn-catalog-save" class="btn btn-primary">Save Catalog</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

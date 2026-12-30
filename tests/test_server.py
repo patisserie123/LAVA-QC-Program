@@ -762,3 +762,68 @@ def test_multi_tag_campaign_permutations(monkeypatch):
     assert len(body["campaigns"]) == 3
     assert [c["campaign_id"] for c in body["campaigns"]] == [99999999, 99999998, 99999997]
     assert len(body["results"]) == 4
+
+
+def test_catalog_api_get_put_conflict_and_validation(tmp_path, monkeypatch):
+    import json
+    import catalog
+    import server
+
+    tmp_file = tmp_path / "ford_catalog.json"
+    orig_data, _ = catalog.get_raw_catalog(catalog.CATALOG_PATH)
+    tmp_file.write_text(json.dumps(orig_data, indent=2) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(catalog, "CATALOG_PATH", tmp_file)
+    monkeypatch.setattr(server, "get_raw_catalog", lambda: catalog.get_raw_catalog(tmp_file))
+    monkeypatch.setattr(
+        server,
+        "save_catalog",
+        lambda body, expected_version=None: catalog.save_catalog(
+            body, expected_version=expected_version, path=tmp_file
+        ),
+    )
+
+    try:
+        client = TestClient(server.app)
+
+        # GET /api/catalog
+        res = client.get("/api/catalog")
+        assert res.status_code == 200
+        body = res.json()
+        assert "version" in body
+        assert "catalog" in body
+        assert "active_job_ids" in body
+        assert "_note" in body["catalog"]
+        version = body["version"]
+
+        # PUT with valid payload and matching expected_version
+        updated = json.loads(json.dumps(body["catalog"]))
+        updated["models"][2]["series"].append("Sport")
+        updated["series_aliases"]["SPORT"] = "Sport"
+        put_ok = client.put("/api/catalog", json={**updated, "expected_version": version})
+        assert put_ok.status_code == 200
+        put_data = put_ok.json()
+        assert put_data["status"] == "ok"
+        assert put_data["version"] != version
+        assert "Sport" in put_data["series_payload"]["by_model"]["Everest"]
+
+        # PUT with stale expected_version -> 409 Conflict
+        put_conflict = client.put("/api/catalog", json={**updated, "expected_version": version})
+        assert put_conflict.status_code == 409
+
+        # PUT with forbidden extra field (series_order) -> 422
+        bad_extra = json.loads(json.dumps(updated))
+        bad_extra["series_order"] = ["XLS"]
+        put_422 = client.put("/api/catalog", json={**bad_extra, "expected_version": put_data["version"]})
+        assert put_422.status_code == 422
+
+        # PUT with dangling alias -> 400 with structured errors
+        bad_alias = json.loads(json.dumps(updated))
+        bad_alias["series_aliases"]["BROKEN"] = "MissingSeries"
+        put_400 = client.put("/api/catalog", json={**bad_alias, "expected_version": put_data["version"]})
+        assert put_400.status_code == 400
+        err_body = put_400.json()
+        assert "errors" in err_body
+        assert any(e["field"] == "series_aliases.BROKEN" for e in err_body["errors"])
+    finally:
+        catalog.reload_catalog(orig_data)

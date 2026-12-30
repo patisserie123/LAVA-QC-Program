@@ -31,11 +31,17 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 import audit_service
 from audit_service import OUTPUT_DIR, run_full_audit, test_single_tag, test_tag_list
-from catalog import get_catalog_payload
+from catalog import (
+    CatalogConflictError,
+    CatalogValidationError,
+    get_catalog_payload,
+    get_raw_catalog,
+    save_catalog,
+)
 from config import (
     JOB_HEARTBEAT_INTERVAL_SECONDS,
     JOB_LEASE_SECONDS,
@@ -162,10 +168,68 @@ async def _heartbeat_loop(job_id: str, fencing_token: int, stop_event: asyncio.E
             database.renew_job_heartbeat(job_id, fencing_token, lease_seconds=JOB_LEASE_SECONDS)
 
 
+class CatalogModelEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    ui_visible: bool = True
+    family: str
+    keywords: list[str]
+    series: list[str]
+
+
+class CatalogPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    note: Optional[str] = Field(default=None, alias="_note")
+    default_model: str
+    default_series: str
+    models: list[CatalogModelEntry]
+    series_aliases: dict[str, str]
+    expected_version: Optional[str] = None
+
+
+_catalog_write_lock = asyncio.Lock()
+
+
 @app.get("/api/catalog/series")
 async def api_get_series():
     """Returns the official Ford catalog (models, series, per-model map, and defaults)."""
     return get_catalog_payload()
+
+
+@app.get("/api/catalog")
+async def api_get_catalog():
+    """Returns the raw ford_catalog.json contents with its SHA-256 version hash."""
+    data, version = get_raw_catalog()
+    return {
+        "version": version,
+        "catalog": data,
+        "active_job_ids": list(active_cancel_events.keys()),
+    }
+
+
+@app.put("/api/catalog")
+async def api_update_catalog(payload: CatalogPayload):
+    """Validates, persists atomically, and hot-reloads ford_catalog.json."""
+    body = payload.model_dump(by_alias=True, exclude={"expected_version"}, exclude_none=True)
+    async with _catalog_write_lock:
+        try:
+            saved, new_version = save_catalog(body, expected_version=payload.expected_version)
+        except CatalogConflictError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"detail": str(exc)},
+            )
+        except CatalogValidationError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "Validation failed", "errors": exc.errors},
+            )
+    return {
+        "status": "ok",
+        "version": new_version,
+        "catalog": saved,
+        "series_payload": get_catalog_payload(),
+    }
 
 
 @app.post("/api/test-tag")

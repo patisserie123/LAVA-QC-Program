@@ -2539,6 +2539,655 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  // ─────────────────────────────────────────────────────────────
+  // CATALOG EDITOR MODAL (ford_catalog.json)
+  // ─────────────────────────────────────────────────────────────
+  const btnCatalogEditor = document.getElementById('btn-catalog-editor');
+  const catalogModal = document.getElementById('catalog-editor-modal');
+  const btnCloseCatalogModal = document.getElementById('btn-close-catalog-modal');
+  const btnCatalogCancel = document.getElementById('btn-catalog-cancel');
+  const btnCatalogReload = document.getElementById('btn-catalog-reload');
+  const btnCatalogSave = document.getElementById('btn-catalog-save');
+  const catalogTabForm = document.getElementById('catalog-tab-form');
+  const catalogTabJson = document.getElementById('catalog-tab-json');
+  const catalogFormView = document.getElementById('catalog-form-view');
+  const catalogJsonView = document.getElementById('catalog-json-view');
+  const catalogActiveJobBanner = document.getElementById('catalog-active-job-banner');
+  const catalogStatusBanner = document.getElementById('catalog-status-banner');
+  const catalogDefaultModelSel = document.getElementById('catalog-default-model');
+  const catalogDefaultSeriesSel = document.getElementById('catalog-default-series');
+  const catalogModelsList = document.getElementById('catalog-models-list');
+  const btnCatalogAddModel = document.getElementById('btn-catalog-add-model');
+  const catalogAliasesTbody = document.getElementById('catalog-aliases-tbody');
+  const btnCatalogAddAlias = document.getElementById('btn-catalog-add-alias');
+  const catalogRawJson = document.getElementById('catalog-raw-json');
+  const catalogJsonSyntaxStatus = document.getElementById('catalog-json-syntax-status');
+
+  let catalogDraft = null;
+  let catalogVersion = null;
+  let catalogSavedSnapshot = '';
+  let catalogMode = 'form';
+
+  function canonicalStringify(value) {
+    if (Array.isArray(value)) {
+      return '[' + value.map(canonicalStringify).join(',') + ']';
+    }
+    if (value && typeof value === 'object') {
+      const keys = Object.keys(value).sort();
+      return '{' + keys.map(k => JSON.stringify(k) + ':' + canonicalStringify(value[k])).join(',') + '}';
+    }
+    return JSON.stringify(value);
+  }
+
+  function isCatalogDirty() {
+    if (!catalogDraft) return false;
+    if (catalogMode === 'json' && catalogRawJson) {
+      try {
+        const parsed = JSON.parse(catalogRawJson.value);
+        return canonicalStringify(parsed) !== catalogSavedSnapshot;
+      } catch (e) {
+        return true;
+      }
+    }
+    return canonicalStringify(catalogDraft) !== catalogSavedSnapshot;
+  }
+
+  function clearCatalogStatus() {
+    if (!catalogStatusBanner) return;
+    catalogStatusBanner.style.display = 'none';
+    catalogStatusBanner.className = 'catalog-status';
+    catalogStatusBanner.innerHTML = '';
+    if (catalogModal) {
+      catalogModal.querySelectorAll('.catalog-field-error').forEach(el => el.classList.remove('catalog-field-error'));
+    }
+  }
+
+  function showCatalogStatus(kind, message, options = {}) {
+    if (!catalogStatusBanner) return;
+    catalogStatusBanner.className = `catalog-status catalog-status-${kind}`;
+    catalogStatusBanner.style.display = kind === 'conflict' ? 'flex' : 'block';
+    catalogStatusBanner.innerHTML = '';
+
+    const textWrap = document.createElement('div');
+    const mainText = document.createElement('div');
+    mainText.textContent = message;
+    textWrap.appendChild(mainText);
+
+    if (Array.isArray(options.errors) && options.errors.length > 0) {
+      const ul = document.createElement('ul');
+      ul.className = 'catalog-status-list';
+      options.errors.forEach(err => {
+        const li = document.createElement('li');
+        li.textContent = err.field ? `${err.field}: ${err.message}` : err.message;
+        ul.appendChild(li);
+      });
+      textWrap.appendChild(ul);
+    }
+    catalogStatusBanner.appendChild(textWrap);
+
+    if (options.showReloadButton) {
+      const reloadBtn = document.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'btn btn-outline btn-sm';
+      reloadBtn.textContent = 'Reload Latest';
+      reloadBtn.addEventListener('click', () => loadCatalogEditor(false));
+      catalogStatusBanner.appendChild(reloadBtn);
+    }
+  }
+
+  function highlightCatalogErrorFields(errors) {
+    if (!catalogModal || !Array.isArray(errors)) return;
+    errors.forEach(err => {
+      if (!err.field) return;
+      const el = catalogModal.querySelector(`[data-field-path="${CSS.escape(err.field)}"]`);
+      if (el) el.classList.add('catalog-field-error');
+    });
+  }
+
+  function getAllDraftSeries() {
+    const models = Array.isArray(catalogDraft?.models) ? catalogDraft.models : [];
+    const seen = new Set();
+    const out = [];
+    models.forEach(m => {
+      if (!Array.isArray(m.series)) return;
+      m.series.forEach(s => {
+        const clean = String(s || '').trim();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          out.push(clean);
+        }
+      });
+    });
+    return out;
+  }
+
+  function renderCatalogDefaults() {
+    if (!catalogDefaultModelSel || !catalogDefaultSeriesSel || !catalogDraft) return;
+    const models = Array.isArray(catalogDraft.models) ? catalogDraft.models : [];
+    const visibleModels = models.filter(m => m && m.ui_visible !== false && String(m.name || '').trim());
+
+    catalogDefaultModelSel.innerHTML = '';
+    visibleModels.forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m.name;
+      opt.textContent = m.name;
+      catalogDefaultModelSel.appendChild(opt);
+    });
+    if (visibleModels.some(m => m.name === catalogDraft.default_model)) {
+      catalogDefaultModelSel.value = catalogDraft.default_model;
+    } else if (visibleModels.length > 0) {
+      catalogDefaultModelSel.value = visibleModels[0].name;
+      catalogDraft.default_model = visibleModels[0].name;
+    }
+
+    const selectedModel = visibleModels.find(m => m.name === catalogDraft.default_model);
+    const modelSeries = Array.isArray(selectedModel?.series) ? selectedModel.series : [];
+    catalogDefaultSeriesSel.innerHTML = '';
+    modelSeries.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      catalogDefaultSeriesSel.appendChild(opt);
+    });
+    if (modelSeries.includes(catalogDraft.default_series)) {
+      catalogDefaultSeriesSel.value = catalogDraft.default_series;
+    } else if (modelSeries.length > 0) {
+      catalogDefaultSeriesSel.value = modelSeries[0];
+      catalogDraft.default_series = modelSeries[0];
+    }
+  }
+
+  function createChipEditor(items, fieldPath, placeholder, onChange) {
+    const wrap = document.createElement('div');
+    wrap.className = 'catalog-chip-field';
+    wrap.dataset.fieldPath = fieldPath;
+
+    const listEl = document.createElement('div');
+    listEl.className = 'catalog-chip-list';
+
+    items.forEach((val, chipIdx) => {
+      const chip = document.createElement('span');
+      chip.className = 'catalog-chip';
+      const txt = document.createElement('span');
+      txt.textContent = val;
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'catalog-chip-remove';
+      removeBtn.title = `Remove ${val}`;
+      removeBtn.innerHTML = '&times;';
+      removeBtn.addEventListener('click', () => {
+        items.splice(chipIdx, 1);
+        onChange();
+      });
+      chip.appendChild(txt);
+      chip.appendChild(removeBtn);
+      listEl.appendChild(chip);
+    });
+
+    const addWrap = document.createElement('div');
+    addWrap.className = 'catalog-chip-add';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'catalog-chip-input';
+    input.placeholder = placeholder;
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-outline btn-sm';
+    addBtn.textContent = '+';
+
+    const commitChip = () => {
+      const v = input.value.trim();
+      if (!v) return;
+      items.push(v);
+      input.value = '';
+      onChange();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitChip();
+      }
+    });
+    addBtn.addEventListener('click', commitChip);
+
+    addWrap.appendChild(input);
+    addWrap.appendChild(addBtn);
+    listEl.appendChild(addWrap);
+    wrap.appendChild(listEl);
+    return wrap;
+  }
+
+  function renderCatalogModels() {
+    if (!catalogModelsList || !catalogDraft) return;
+    const models = Array.isArray(catalogDraft.models) ? catalogDraft.models : [];
+    catalogModelsList.innerHTML = '';
+
+    models.forEach((m, idx) => {
+      if (!Array.isArray(m.keywords)) m.keywords = [];
+      if (!Array.isArray(m.series)) m.series = [];
+
+      const card = document.createElement('div');
+      card.className = 'catalog-model-card';
+      card.dataset.fieldPath = `models[${idx}]`;
+
+      const header = document.createElement('div');
+      header.className = 'catalog-model-header';
+      const orderLabel = document.createElement('span');
+      orderLabel.className = 'catalog-model-order-label';
+      orderLabel.textContent = `#${idx + 1} ${m.name || '(Unnamed Model)'}`;
+      header.appendChild(orderLabel);
+
+      const actions = document.createElement('div');
+      actions.className = 'catalog-model-actions';
+
+      const btnUp = document.createElement('button');
+      btnUp.type = 'button';
+      btnUp.className = 'btn btn-outline btn-sm';
+      btnUp.textContent = '↑ Up';
+      btnUp.disabled = idx === 0;
+      btnUp.addEventListener('click', () => {
+        if (idx === 0) return;
+        const [moved] = models.splice(idx, 1);
+        models.splice(idx - 1, 0, moved);
+        renderCatalogForm();
+      });
+
+      const btnDown = document.createElement('button');
+      btnDown.type = 'button';
+      btnDown.className = 'btn btn-outline btn-sm';
+      btnDown.textContent = '↓ Down';
+      btnDown.disabled = idx === models.length - 1;
+      btnDown.addEventListener('click', () => {
+        if (idx >= models.length - 1) return;
+        const [moved] = models.splice(idx, 1);
+        models.splice(idx + 1, 0, moved);
+        renderCatalogForm();
+      });
+
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn btn-outline btn-sm';
+      btnDel.textContent = 'Delete';
+      btnDel.addEventListener('click', () => {
+        if (models.length <= 1) {
+          showCatalogStatus('warning', 'At least one model must remain in the catalog.');
+          return;
+        }
+        models.splice(idx, 1);
+        renderCatalogForm();
+      });
+
+      actions.appendChild(btnUp);
+      actions.appendChild(btnDown);
+      actions.appendChild(btnDel);
+      header.appendChild(actions);
+      card.appendChild(header);
+
+      const grid = document.createElement('div');
+      grid.className = 'catalog-model-grid';
+
+      const nameField = document.createElement('div');
+      nameField.className = 'option-field';
+      const nameLabel = document.createElement('label');
+      nameLabel.textContent = 'Model Name';
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.value = m.name || '';
+      nameInput.dataset.fieldPath = `models[${idx}].name`;
+      nameInput.addEventListener('input', () => {
+        m.name = nameInput.value;
+        orderLabel.textContent = `#${idx + 1} ${m.name || '(Unnamed Model)'}`;
+        renderCatalogDefaults();
+      });
+      nameField.appendChild(nameLabel);
+      nameField.appendChild(nameInput);
+
+      const familyField = document.createElement('div');
+      familyField.className = 'option-field';
+      const familyLabel = document.createElement('label');
+      familyLabel.textContent = 'Family';
+      const familyInput = document.createElement('input');
+      familyInput.type = 'text';
+      familyInput.value = m.family || '';
+      familyInput.dataset.fieldPath = `models[${idx}].family`;
+      familyInput.addEventListener('input', () => {
+        m.family = familyInput.value;
+      });
+      familyField.appendChild(familyLabel);
+      familyField.appendChild(familyInput);
+
+      const visLabel = document.createElement('label');
+      visLabel.className = 'catalog-model-visible';
+      visLabel.title = 'Uncheck for hidden sub-models like Ranger Raptor';
+      const visCheck = document.createElement('input');
+      visCheck.type = 'checkbox';
+      visCheck.checked = m.ui_visible !== false;
+      visCheck.addEventListener('change', () => {
+        m.ui_visible = visCheck.checked;
+        renderCatalogDefaults();
+      });
+      const visText = document.createElement('span');
+      visText.textContent = 'UI Visible';
+      visLabel.appendChild(visCheck);
+      visLabel.appendChild(visText);
+
+      grid.appendChild(nameField);
+      grid.appendChild(familyField);
+      grid.appendChild(visLabel);
+      card.appendChild(grid);
+
+      const kwLabel = document.createElement('label');
+      kwLabel.textContent = 'Detection Keywords';
+      kwLabel.style.fontSize = '0.78rem';
+      kwLabel.style.color = 'var(--text-muted)';
+      card.appendChild(kwLabel);
+      card.appendChild(createChipEditor(m.keywords, `models[${idx}].keywords`, 'Add keyword...', () => renderCatalogModels()));
+
+      const seriesLabel = document.createElement('label');
+      seriesLabel.textContent = 'Series';
+      seriesLabel.style.fontSize = '0.78rem';
+      seriesLabel.style.color = 'var(--text-muted)';
+      card.appendChild(seriesLabel);
+      card.appendChild(createChipEditor(m.series, `models[${idx}].series`, 'Add series...', () => renderCatalogForm()));
+
+      catalogModelsList.appendChild(card);
+    });
+  }
+
+  function renderCatalogAliases() {
+    if (!catalogAliasesTbody || !catalogDraft) return;
+    if (!catalogDraft.series_aliases || typeof catalogDraft.series_aliases !== 'object') {
+      catalogDraft.series_aliases = {};
+    }
+    const allSeries = getAllDraftSeries();
+    const entries = Object.entries(catalogDraft.series_aliases);
+    catalogAliasesTbody.innerHTML = '';
+
+    entries.forEach(([aliasKey, targetVal]) => {
+      const tr = document.createElement('tr');
+      const tdKey = document.createElement('td');
+      const keyInput = document.createElement('input');
+      keyInput.type = 'text';
+      keyInput.value = aliasKey;
+      keyInput.dataset.fieldPath = `series_aliases.${aliasKey}`;
+      keyInput.addEventListener('blur', () => {
+        const nextKey = keyInput.value.trim().toUpperCase();
+        if (!nextKey || nextKey === aliasKey) {
+          keyInput.value = aliasKey;
+          return;
+        }
+        if (Object.prototype.hasOwnProperty.call(catalogDraft.series_aliases, nextKey)) {
+          showCatalogStatus('warning', `Alias key "${nextKey}" already exists.`);
+          keyInput.value = aliasKey;
+          return;
+        }
+        const rebuilt = {};
+        Object.entries(catalogDraft.series_aliases).forEach(([k, v]) => {
+          rebuilt[k === aliasKey ? nextKey : k] = v;
+        });
+        catalogDraft.series_aliases = rebuilt;
+        renderCatalogAliases();
+      });
+      tdKey.appendChild(keyInput);
+
+      const tdTarget = document.createElement('td');
+      const targetSel = document.createElement('select');
+      if (targetVal && !allSeries.includes(targetVal)) {
+        const staleOpt = document.createElement('option');
+        staleOpt.value = targetVal;
+        staleOpt.textContent = `${targetVal} (missing)`;
+        targetSel.appendChild(staleOpt);
+      }
+      allSeries.forEach(s => {
+        const opt = document.createElement('option');
+        opt.value = s;
+        opt.textContent = s;
+        targetSel.appendChild(opt);
+      });
+      targetSel.value = targetVal;
+      targetSel.addEventListener('change', () => {
+        catalogDraft.series_aliases[aliasKey] = targetSel.value;
+      });
+      tdTarget.appendChild(targetSel);
+
+      const tdDel = document.createElement('td');
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-outline btn-sm';
+      delBtn.innerHTML = '&times;';
+      delBtn.title = `Remove alias ${aliasKey}`;
+      delBtn.addEventListener('click', () => {
+        delete catalogDraft.series_aliases[aliasKey];
+        renderCatalogAliases();
+      });
+      tdDel.appendChild(delBtn);
+
+      tr.appendChild(tdKey);
+      tr.appendChild(tdTarget);
+      tr.appendChild(tdDel);
+      catalogAliasesTbody.appendChild(tr);
+    });
+  }
+
+  function renderCatalogForm() {
+    renderCatalogDefaults();
+    renderCatalogModels();
+    renderCatalogAliases();
+  }
+
+  function updateJsonSyntaxIndicator() {
+    if (!catalogRawJson || !catalogJsonSyntaxStatus) return true;
+    try {
+      JSON.parse(catalogRawJson.value);
+      catalogJsonSyntaxStatus.textContent = 'Valid JSON';
+      catalogJsonSyntaxStatus.classList.remove('invalid');
+      return true;
+    } catch (e) {
+      catalogJsonSyntaxStatus.textContent = `JSON syntax error: ${e.message}`;
+      catalogJsonSyntaxStatus.classList.add('invalid');
+      return false;
+    }
+  }
+
+  function setCatalogMode(nextMode) {
+    if (nextMode === catalogMode) return;
+    if (nextMode === 'json') {
+      clearCatalogStatus();
+      catalogRawJson.value = JSON.stringify(catalogDraft, null, 2);
+      updateJsonSyntaxIndicator();
+      catalogMode = 'json';
+    } else {
+      try {
+        const parsed = JSON.parse(catalogRawJson.value);
+        catalogDraft = parsed;
+        renderCatalogForm();
+        catalogMode = 'form';
+        showCatalogStatus('warning', 'Switched to Form View. Structural changes will be validated when you click Save Catalog.');
+      } catch (e) {
+        showCatalogStatus('error', `Cannot switch to Form View: ${e.message}`);
+        return;
+      }
+    }
+    catalogTabForm.classList.toggle('active', catalogMode === 'form');
+    catalogTabJson.classList.toggle('active', catalogMode === 'json');
+    catalogFormView.style.display = catalogMode === 'form' ? 'block' : 'none';
+    catalogJsonView.style.display = catalogMode === 'json' ? 'block' : 'none';
+  }
+
+  async function loadCatalogEditor(confirmIfDirty = false) {
+    if (confirmIfDirty && isCatalogDirty()) {
+      if (!window.confirm('Discard unsaved catalog changes and reload from disk?')) {
+        return;
+      }
+    }
+    clearCatalogStatus();
+    try {
+      const res = await fetch('/api/catalog');
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      catalogVersion = data.version;
+      catalogDraft = JSON.parse(JSON.stringify(data.catalog));
+      catalogSavedSnapshot = canonicalStringify(catalogDraft);
+      if (catalogActiveJobBanner) {
+        catalogActiveJobBanner.style.display =
+          Array.isArray(data.active_job_ids) && data.active_job_ids.length > 0 ? 'block' : 'none';
+      }
+      catalogMode = 'form';
+      catalogTabForm.classList.add('active');
+      catalogTabJson.classList.remove('active');
+      catalogFormView.style.display = 'block';
+      catalogJsonView.style.display = 'none';
+      renderCatalogForm();
+      if (catalogRawJson) catalogRawJson.value = JSON.stringify(catalogDraft, null, 2);
+      updateJsonSyntaxIndicator();
+    } catch (e) {
+      showCatalogStatus('error', `Failed to load catalog: ${e.message}`);
+    }
+  }
+
+  function closeCatalogModal() {
+    if (!catalogModal) return;
+    if (isCatalogDirty()) {
+      if (!window.confirm('You have unsaved catalog changes. Close without saving?')) {
+        return;
+      }
+    }
+    catalogModal.style.display = 'none';
+  }
+
+  async function saveCatalogEditor() {
+    clearCatalogStatus();
+    let payloadObj = catalogDraft;
+    if (catalogMode === 'json') {
+      try {
+        payloadObj = JSON.parse(catalogRawJson.value);
+        catalogDraft = payloadObj;
+      } catch (e) {
+        showCatalogStatus('error', `Cannot save invalid JSON: ${e.message}`);
+        return;
+      }
+    }
+
+    if (!btnCatalogSave) return;
+    btnCatalogSave.disabled = true;
+    const origText = btnCatalogSave.textContent;
+    btnCatalogSave.textContent = 'Saving...';
+
+    try {
+      const res = await fetch('/api/catalog', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payloadObj,
+          expected_version: catalogVersion,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 409) {
+        showCatalogStatus('conflict', data.detail || 'Catalog was modified externally. Reload before saving.', {
+          showReloadButton: true,
+        });
+        return;
+      }
+      if (res.status === 400) {
+        showCatalogStatus('error', data.detail || 'Catalog validation failed.', {
+          errors: data.errors || [],
+        });
+        highlightCatalogErrorFields(data.errors || []);
+        return;
+      }
+      if (res.status === 422) {
+        const errors = Array.isArray(data.detail)
+          ? data.detail.map(d => ({ field: (d.loc || []).slice(1).join('.'), message: d.msg }))
+          : [{ field: '', message: data.detail || 'Invalid payload structure.' }];
+        showCatalogStatus('error', 'Invalid catalog payload.', { errors });
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+
+      catalogVersion = data.version;
+      catalogDraft = JSON.parse(JSON.stringify(data.catalog));
+      catalogSavedSnapshot = canonicalStringify(catalogDraft);
+      if (catalogMode === 'form') {
+        renderCatalogForm();
+      } else if (catalogRawJson) {
+        catalogRawJson.value = JSON.stringify(catalogDraft, null, 2);
+        updateJsonSyntaxIndicator();
+      }
+      await loadOfficialSeries();
+      showCatalogStatus('success', 'Catalog saved and applied immediately.');
+    } catch (e) {
+      showCatalogStatus('error', `Failed to save catalog: ${e.message}`);
+    } finally {
+      btnCatalogSave.disabled = false;
+      btnCatalogSave.textContent = origText;
+    }
+  }
+
+  if (btnCatalogEditor && catalogModal) {
+    btnCatalogEditor.addEventListener('click', () => {
+      catalogModal.style.display = 'flex';
+      loadCatalogEditor(false);
+    });
+  }
+  if (btnCloseCatalogModal) btnCloseCatalogModal.addEventListener('click', closeCatalogModal);
+  if (btnCatalogCancel) btnCatalogCancel.addEventListener('click', closeCatalogModal);
+  if (btnCatalogReload) btnCatalogReload.addEventListener('click', () => loadCatalogEditor(true));
+  if (btnCatalogSave) btnCatalogSave.addEventListener('click', saveCatalogEditor);
+  if (catalogTabForm) catalogTabForm.addEventListener('click', () => setCatalogMode('form'));
+  if (catalogTabJson) catalogTabJson.addEventListener('click', () => setCatalogMode('json'));
+  if (catalogRawJson) catalogRawJson.addEventListener('input', updateJsonSyntaxIndicator);
+
+  if (catalogDefaultModelSel) {
+    catalogDefaultModelSel.addEventListener('change', () => {
+      if (!catalogDraft) return;
+      catalogDraft.default_model = catalogDefaultModelSel.value;
+      renderCatalogDefaults();
+    });
+  }
+  if (catalogDefaultSeriesSel) {
+    catalogDefaultSeriesSel.addEventListener('change', () => {
+      if (!catalogDraft) return;
+      catalogDraft.default_series = catalogDefaultSeriesSel.value;
+    });
+  }
+  if (btnCatalogAddModel) {
+    btnCatalogAddModel.addEventListener('click', () => {
+      if (!catalogDraft) return;
+      if (!Array.isArray(catalogDraft.models)) catalogDraft.models = [];
+      catalogDraft.models.push({
+        name: '',
+        ui_visible: true,
+        family: '',
+        keywords: [],
+        series: ['No Serie'],
+      });
+      renderCatalogForm();
+    });
+  }
+  if (btnCatalogAddAlias) {
+    btnCatalogAddAlias.addEventListener('click', () => {
+      if (!catalogDraft) return;
+      if (!catalogDraft.series_aliases || typeof catalogDraft.series_aliases !== 'object') {
+        catalogDraft.series_aliases = {};
+      }
+      const allSeries = getAllDraftSeries();
+      const defaultTarget = allSeries[0] || '';
+      let key = 'NEW_ALIAS';
+      let i = 1;
+      while (Object.prototype.hasOwnProperty.call(catalogDraft.series_aliases, key)) {
+        key = `NEW_ALIAS_${i++}`;
+      }
+      catalogDraft.series_aliases[key] = defaultTarget;
+      renderCatalogAliases();
+    });
+  }
+
   // Initial load
   loadCampaignsTree();
   checkDeviceGeminiKeyOnOpen();

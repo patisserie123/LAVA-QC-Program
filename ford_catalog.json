@@ -1,4 +1,5 @@
 {
+  "_note": "Model ordering: _match_model() checks keywords in order, so Ranger Raptor must remain above Ranger—the Form View includes Move Up/Down controls to preserve this.",
   "default_model": "Ranger",
   "default_series": "XLS",
   "models": [
@@ -6,43 +7,73 @@
       "name": "Ranger Raptor",
       "ui_visible": false,
       "family": "Ranger",
-      "keywords": ["raptor"],
-      "series": ["Raptor"]
+      "keywords": [
+        "raptor"
+      ],
+      "series": [
+        "Raptor"
+      ]
     },
     {
       "name": "Ranger",
       "ui_visible": true,
       "family": "Ranger",
-      "keywords": ["ranger"],
-      "series": ["Wildtrak", "XLS", "Raptor"]
+      "keywords": [
+        "ranger"
+      ],
+      "series": [
+        "Wildtrak",
+        "XLS",
+        "Raptor"
+      ]
     },
     {
       "name": "Everest",
       "ui_visible": true,
       "family": "Everest",
-      "keywords": ["everest"],
-      "series": ["Platinum+", "Other Variant"]
+      "keywords": [
+        "everest"
+      ],
+      "series": [
+        "Platinum+",
+        "Other Variant"
+      ]
     },
     {
       "name": "Territory",
       "ui_visible": true,
       "family": "Territory",
-      "keywords": ["territory"],
-      "series": ["No Serie"]
+      "keywords": [
+        "territory"
+      ],
+      "series": [
+        "No Serie"
+      ]
     },
     {
       "name": "Transit",
       "ui_visible": true,
       "family": "Transit",
-      "keywords": ["transit"],
-      "series": ["Trend", "New KV", "Premium 16S", "Premium 18S"]
+      "keywords": [
+        "transit"
+      ],
+      "series": [
+        "Trend",
+        "New KV",
+        "Premium 16S",
+        "Premium 18S"
+      ]
     },
     {
       "name": "Explorer",
       "ui_visible": true,
       "family": "Explorer",
-      "keywords": ["explorer"],
-      "series": ["No Serie"]
+      "keywords": [
+        "explorer"
+      ],
+      "series": [
+        "No Serie"
+      ]
     }
   ],
   "series_aliases": {
@@ -61,6 +92,7 @@
     "PREMIUM 16S_": "Premium 16S",
     "NEW KV": "New KV",
     "OTHER VARIANT": "Other Variant",
-    "OTHER VARIANTS": "Other Variant"
+    "OTHER VARIANTS": "Other Variant",
+    "PLATINUM+_NEW TAG": "Platinum+"
   }
 }
