@@ -439,7 +439,7 @@ document.addEventListener('DOMContentLoaded', () => {
         stagedSummary.textContent = `(${selectedWs} of ${totalWs} worksheets selected)`;
       }
     } else if (stagedUploadData.total_placements > 0) {
-      stagedSummary.textContent = `(${stagedUploadData.total_placements} ${stagedUploadData.total_placements === 1 ? 'placement' : 'placements'}, Campaign ${stagedUploadData.campaign_id}: ${stagedUploadData.campaign_name})`;
+      stagedSummary.textContent = `(${stagedUploadData.total_placements} ${stagedUploadData.total_placements === 1 ? 'placement' : 'placements'}, ${stagedUploadData.campaign_name || `Campaign ${stagedUploadData.campaign_id}`})`;
     } else {
       stagedSummary.textContent = `(1 worksheet ready to validate)`;
     }
@@ -598,9 +598,6 @@ document.addEventListener('DOMContentLoaded', () => {
   async function executeStartAudit() {
     if (!stagedPath) return;
 
-    btnStartAudit.disabled = true;
-    btnStartAudit.textContent = 'Starting Engine...';
-
     const formData = new FormData();
     formData.append('staged_path', stagedPath);
     formData.append('concurrency', concurrency);
@@ -608,11 +605,15 @@ document.addEventListener('DOMContentLoaded', () => {
       formData.append('selected_sheets', JSON.stringify(selectedWorksheets));
     }
 
+    await launchAudit('/api/audit', formData);
+  }
+
+  async function launchAudit(url, body) {
+    btnStartAudit.disabled = true;
+    btnStartAudit.textContent = 'Starting Engine...';
+
     try {
-      const res = await fetch('/api/audit', {
-        method: 'POST',
-        body: formData,
-      });
+      const res = await fetch(url, { method: 'POST', body });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || 'Failed to start audit');
@@ -635,6 +636,15 @@ document.addEventListener('DOMContentLoaded', () => {
       setJobControlsRunning(false);
     }
   }
+
+  window.rerunCampaign = function (campaignId) {
+    const run = () => launchAudit(`/api/campaigns/${campaignId}/rerun`);
+    if (activeJobId) {
+      showJobWarningModal('EXCEL', run);
+    } else {
+      run();
+    }
+  };
 
   btnStartAudit.addEventListener('click', () => {
     if (!stagedPath) return;
@@ -1200,6 +1210,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function campaignLabel(camp) {
+    // Tag audits run under a made-up campaign ID, so never show it
+    return camp.campaign_name || (activeJobType === 'TAG_AUDIT' ? 'Tag Test' : `Campaign ${camp.campaign_id}`);
+  }
+
   function createLiveCampaignCard(camp, { expanded = false } = {}) {
     const cid = camp.campaign_id;
     const card = document.createElement('div');
@@ -1214,7 +1229,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="live-campaign-header" id="live-campaign-header-${cid}">
         <div class="live-campaign-meta">
           <span class="live-campaign-arrow" id="live-campaign-arrow-${cid}">${expanded ? '▼' : '►'}</span>
-          <strong>Campaign ${cid}</strong>
+          <strong>${escapeHtml(campaignLabel(camp))}</strong>
           <span class="muted-text">Model: ${modelLabel} | Type: ${typeLabel} | ${totalCount} Placement${totalCount === 1 ? '' : 's'}</span>
           <span class="muted-text" id="live-campaign-counts-${cid}">(0 / ${totalCount} | ✅ 0 | ⚠️ 0 | ❌ 0 | ❌⚠️ 0)</span>
         </div>
@@ -1324,6 +1339,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ? data.campaigns
         : [{
             campaign_id: data.campaign_id,
+            campaign_name: data.campaign_name,
             target_model: data.target_model,
             campaign_type: data.campaign_type,
             check_id: data.check_id,
@@ -1354,7 +1370,7 @@ document.addEventListener('DOMContentLoaded', () => {
         state.badgeEl.textContent = 'RUNNING';
       }
       if (activeJobType !== 'TAG_AUDIT') {
-        liveRunSubtitle.textContent = `Running Campaign ${data.campaign_id} (${data.target_model} | ${data.campaign_type} | Check #${data.check_id})`;
+        liveRunSubtitle.textContent = `Running ${campaignLabel(data)} (${data.target_model} | ${data.campaign_type} | Check #${data.check_id})`;
       }
     });
 
@@ -1411,7 +1427,7 @@ document.addEventListener('DOMContentLoaded', () => {
           ev.stopPropagation();
           const md = state.summary_markdown || currentSummaryMd;
           if ((state.in_memory || activeJobType === 'TAG_AUDIT') && md) {
-            currentSummaryFilename = `summary_campaign${data.campaign_id}.md`;
+            currentSummaryFilename = 'summary_tag_test.md';
             modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
             modalSummaryContent.textContent = md;
             modalSummary.style.display = 'flex';
@@ -1430,7 +1446,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `report_campaign${data.campaign_id}.json`;
+            a.download = 'report_tag_test.json';
             a.click();
             URL.revokeObjectURL(url);
           } else {
@@ -1543,19 +1559,24 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Creatives summary (includes Landing Page URL & Extracted Text specifics)
-    let creativesHtml = '—';
-    if (p.creatives && p.creatives.length > 0) {
-      const count = p.creatives.length;
-      const details = p.creatives
+    const creatives = p.creatives || [];
+    let creativeCells = ['—'];
+    if (creatives.length > 0) {
+      const count = creatives.length;
+      creativeCells = creatives
         .map((c) => {
           const rotLabel = c.rotation_fraction ? `${c.rotation_percentage}% (${c.rotation_fraction})` : `${c.rotation_percentage}%`;
           const motionLabel = c.is_static === true ? ' (Static)' : c.is_static === false ? ' (Animated)' : '';
+          const landingUrl = /^https?:\/\//i.test(c.landing_page_url || '') ? escapeHtml(c.landing_page_url) : '';
           let extra = `<strong>Creative ${c.creative_id}${motionLabel}</strong> (${rotLabel})`;
           if (c.screenshot_url) {
-            extra += `<br><a href="${c.screenshot_url}" target="_blank"><img src="${c.screenshot_url}" style="max-height:80px;max-width:120px;border-radius:4px;border:1px solid #cbd5e1;margin-top:4px;display:block;"></a>`;
+            extra += `<br><a href="${c.screenshot_url}" class="creative-thumb" data-landing="${landingUrl}"><img src="${c.screenshot_url}" alt="Creative ${c.creative_id}" style="max-height:80px;max-width:120px;border-radius:4px;border:1px solid #cbd5e1;margin-top:4px;display:block;"></a>`;
           }
           if (c.landing_page_url) {
-            extra += `<br><span style="color:var(--brand);font-size:0.72rem;word-break:break-all;"><strong>URL:</strong> ${c.landing_page_url}</span>`;
+            const urlHtml = landingUrl
+              ? `<a href="${landingUrl}" target="_blank" rel="noopener noreferrer">${landingUrl}</a>`
+              : escapeHtml(c.landing_page_url);
+            extra += `<br><span style="font-size:0.72rem;word-break:break-all;"><strong>URL:</strong> ${urlHtml}</span>`;
           }
           if (c.extracted_texts && c.extracted_texts.length > 0) {
             const listItems = c.extracted_texts
@@ -1563,50 +1584,55 @@ document.addEventListener('DOMContentLoaded', () => {
               .join('');
             extra += `<div class="extracted-text-block"><strong>Text:</strong><ul class="extracted-text-list">${listItems}</ul></div>`;
           }
-          return extra;
-        })
-        .join('<hr style="margin:6px 0;border:0;border-top:1px dashed #cbd5e1;">');
-      creativesHtml = `<div><strong>${count} banner${count > 1 ? 's' : ''}</strong></div><div style="font-size:0.75rem;margin-top:4px;">${details}</div>`;
+          return `<div style="font-size:0.75rem;">${extra}</div>`;
+        });
+      creativeCells[0] = `<div style="margin-bottom:4px;"><strong>${count} banner${count > 1 ? 's' : ''}</strong></div>${creativeCells[0]}`;
     }
 
-    // Failure & Warning details
-    const hasFailures = p.failures && p.failures.length > 0;
-    const hasWarnings = p.warnings && p.warnings.length > 0;
-    let failureHtml = '';
-    if (!hasFailures && !hasWarnings && isPass) {
-      failureHtml = '<span style="color:var(--success);">None (All checks passed)</span>';
-    } else {
-      if (hasFailures) {
-        const items = p.failures.map((f) => `<li>${f}</li>`).join('');
-        failureHtml += `<ul class="table-failure-list">${items}</ul>`;
-      }
-      if (hasWarnings) {
-        const wItems = p.warnings.map((w) => `<li>${w}</li>`).join('');
-        failureHtml += `<ul class="table-warning-list">${wItems}</ul>`;
-      }
-      if (!failureHtml) {
-        failureHtml = '<span class="muted-text">—</span>';
-      }
-    }
+    // Failure & Warning details: "Creative N:" messages go beside creative N, the rest on the first row
+    const failures = p.failures || [];
+    const warnings = p.warnings || [];
+    const allPassed = isPass && failures.length === 0 && warnings.length === 0;
+    const rowForMessage = (msg) => {
+      const m = /\bCreative (\d+):/.exec(msg);
+      return m ? Math.max(0, creatives.findIndex((c) => c.creative_id === Number(m[1]))) : 0;
+    };
+    const failureCells = creativeCells.map((_, row) => {
+      const list = (msgs, cls) => {
+        const items = msgs.filter((msg) => rowForMessage(msg) === row).map((msg) => `<li>${escapeHtml(msg)}</li>`).join('');
+        return items && `<ul class="${cls}">${items}</ul>`;
+      };
+      return list(failures, 'table-failure-list') + list(warnings, 'table-warning-list')
+        || '<span class="muted-text">—</span>';
+    });
 
     const folderPathHtml = p.folder_path
       ? `<div class="placement-folder-path" title="Local disk directory">📁 ${p.folder_path}</div><button type="button" class="btn-copy-tag" data-folder="${escapeHtml(p.folder_path)}">📋 Copy JS Tag</button>`
       : '';
 
+    const span = creativeCells.length;
     tr.innerHTML = `
-      <td class="table-placement-cell">
+      <td class="table-placement-cell" rowspan="${span}">
         <strong>${p.placement_id}</strong>
         <div class="muted-text" style="font-size:0.75rem;">${p.placement_name}</div>
         ${folderPathHtml}
       </td>
-      <td>${p.declared_dimension}</td>
-      <td>${seriesText}</td>
-      <td>${loadStatus}</td>
-      <td>${safetyStatus}</td>
-      <td>${creativesHtml}</td>
-      <td>${failureHtml}</td>
+      <td rowspan="${span}">${p.declared_dimension}</td>
+      <td rowspan="${span}">${seriesText}</td>
+      <td rowspan="${span}">${loadStatus}</td>
+      <td rowspan="${span}">${safetyStatus}</td>
+      <td>${creativeCells[0]}</td>
+      ${allPassed
+        ? `<td rowspan="${span}"><span style="color:var(--success);">None (All checks passed)</span></td>`
+        : `<td>${failureCells[0]}</td>`}
     `;
     targetTbody.appendChild(tr);
+    for (let row = 1; row < span; row++) {
+      const creativeTr = document.createElement('tr');
+      creativeTr.className = 'creative-row';
+      creativeTr.innerHTML = `<td>${creativeCells[row]}</td>${allPassed ? '' : `<td>${failureCells[row]}</td>`}`;
+      targetTbody.appendChild(creativeTr);
+    }
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -1940,6 +1966,7 @@ document.addEventListener('DOMContentLoaded', () => {
           ${badgeHtml}
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
+          <button class="btn btn-outline" style="font-size:0.75rem;padding:3px 8px;" title="Audit the saved tags again, no file needed" onclick="event.stopPropagation();rerunCampaign(${camp.campaign_id})">🔄 Re-run</button>
           <button class="btn btn-delete" style="font-size:0.75rem;padding:3px 8px;" onclick="event.stopPropagation();deleteCampaign(${camp.campaign_id}, '${escapedJsName}')">🗑️ Delete</button>
         </div>
       </div>
@@ -2113,7 +2140,7 @@ document.addEventListener('DOMContentLoaded', () => {
       currentSummaryFilename = `summary_campaign${campaignId}_check${checkId}.md`;
       currentReportJson = data.report;
 
-      modalSummaryTitle.textContent = `Report: Campaign ${campaignId} — Check #${checkId}`;
+      modalSummaryTitle.textContent = `Report: ${data.report.campaign_name || `Campaign ${campaignId}`} — Check #${checkId}`;
       modalSummaryContent.textContent = currentSummaryMd;
       modalSummary.style.display = 'flex';
     } catch (err) {
@@ -2147,9 +2174,27 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  btnCopySummary.addEventListener('click', () => {
-    navigator.clipboard.writeText(currentSummaryMd);
-    btnCopySummary.textContent = 'Copied!';
+  async function copyText(text) {
+    if (navigator.clipboard) return navigator.clipboard.writeText(text);
+    // navigator.clipboard is missing on plain HTTP (LAN IP access)
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (!ok) throw new Error('Browser blocked copying');
+  }
+
+  btnCopySummary.addEventListener('click', async () => {
+    try {
+      await copyText(currentSummaryMd || '');
+      btnCopySummary.textContent = 'Copied!';
+    } catch (err) {
+      btnCopySummary.textContent = 'Copy failed';
+    }
     setTimeout(() => (btnCopySummary.textContent = 'Copy Markdown'), 2000);
   });
 
@@ -2269,7 +2314,7 @@ document.addEventListener('DOMContentLoaded', () => {
             state.btnOpen.onclick = (ev) => {
               ev.stopPropagation();
               if (isInMemory && md) {
-                currentSummaryFilename = `summary_campaign${state.campaign_id}.md`;
+                currentSummaryFilename = 'summary_tag_test.md';
                 modalSummaryTitle.textContent = 'Executive Quality Control Audit Report';
                 modalSummaryContent.textContent = md;
                 modalSummary.style.display = 'flex';
@@ -2287,7 +2332,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `report_campaign${state.campaign_id}.json`;
+                a.download = 'report_tag_test.json';
                 a.click();
                 URL.revokeObjectURL(url);
               } else {
@@ -2504,6 +2549,40 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ─────────────────────────────────────────────────────────────
+  // CREATIVE IMAGE POPUP (DELEGATED)
+  // ─────────────────────────────────────────────────────────────
+  const imageModal = document.getElementById('image-modal');
+  const imageModalImg = document.getElementById('image-modal-img');
+  const imageModalLink = document.getElementById('image-modal-link');
+  const btnCloseImageModal = document.getElementById('btn-close-image-modal');
+  let imageModalOpener = null;
+
+  function closeImageModal() {
+    imageModal.style.display = 'none';
+    if (imageModalOpener) imageModalOpener.focus();
+    imageModalOpener = null;
+  }
+
+  document.addEventListener('click', (e) => {
+    const thumb = e.target.closest('.creative-thumb');
+    if (!thumb || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    imageModalOpener = thumb;
+    imageModalImg.src = thumb.href;
+    if (thumb.dataset.landing) imageModalLink.href = thumb.dataset.landing;
+    else imageModalLink.removeAttribute('href');
+    imageModal.style.display = 'flex';
+    btnCloseImageModal.focus();
+  });
+  btnCloseImageModal.addEventListener('click', closeImageModal);
+  imageModal.addEventListener('click', (e) => {
+    if (e.target === imageModal) closeImageModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && imageModal.style.display !== 'none') closeImageModal();
+  });
+
+  // ─────────────────────────────────────────────────────────────
   // COPY JS TAG BUTTON (DELEGATED)
   // ─────────────────────────────────────────────────────────────
   document.addEventListener('click', async (e) => {
@@ -2522,7 +2601,7 @@ document.addEventListener('DOMContentLoaded', () => {
         throw new Error(err.detail || `HTTP ${res.status}`);
       }
       const data = await res.json();
-      await navigator.clipboard.writeText(data.tag || '');
+      await copyText(data.tag || '');
       btn.textContent = '✓ Copied!';
       btn.classList.add('copied');
       setTimeout(() => {

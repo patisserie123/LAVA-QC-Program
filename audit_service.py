@@ -388,17 +388,47 @@ def resolve_campaign_model_and_type(campaign_name: str, placements: list[ParsedP
     return t_model, c_type
 
 
+def placements_from_report(report: dict[str, Any]) -> list[ParsedPlacement]:
+    """Rebuilds the audit input from a saved check report, dropping the old results."""
+    placements = []
+    for p in report["placements"]:
+        failures = p.get("failures") or []
+        # A crashed placement is saved as a failed pre-check, but its tag was fine
+        crashed = any(f.startswith("Fatal execution exception") for f in failures)
+        pre_check_passed = p["pre_check_passed"] or crashed
+        placements.append(ParsedPlacement(
+            campaign_id=report["campaign_id"],
+            campaign_name=report["campaign_name"],
+            advertiser_id=report["advertiser_id"],
+            advertiser_name=report["advertiser_name"],
+            placement_id=p["placement_id"],
+            placement_name=p["placement_name"],
+            declared_dimension=p["declared_dimension"],
+            tag_html=p["tag_html"],
+            series_raw=p.get("series_raw"),
+            series_canonical=p.get("series_canonical"),
+            pre_check_passed=pre_check_passed,
+            pre_check_excel_dimension=p.get("pre_check_excel_dimension"),
+            pre_check_tag_dimension=p.get("pre_check_tag_dimension"),
+            pre_check_error=None if pre_check_passed else p.get("pre_check_error"),
+            failures=[] if pre_check_passed else failures,
+            sheet_name=p.get("sheet_name"),
+        ))
+    return placements
+
+
 async def run_full_audit(
-    excel_path: Path,
+    excel_path: Optional[Path] = None,
     concurrency: int = 8,
     on_event: Optional[Callable[[str, dict], None]] = None,
     cancel_event: Optional[asyncio.Event] = None,
     job_id: Optional[str] = None,
     fencing_token: Optional[int] = None,
     selected_sheets: Optional[list[str]] = None,
+    placements: Optional[list[ParsedPlacement]] = None,
 ) -> dict[str, Any]:
     """
-    Runs full campaign audit from an uploaded Excel file.
+    Runs full campaign audit from an uploaded Excel file, or from already parsed placements (re-run).
     Supports workbooks containing multiple worksheets for different campaigns.
     Streams events via on_event(event_name, data).
     Supports cooperative and task-level cancellation with partial report generation.
@@ -417,7 +447,7 @@ async def run_full_audit(
     try:
         if selected_sheets is not None and len(selected_sheets) == 0:
             raise ValueError("No valid placements found in the selected worksheets.")
-        parsed_list = parse_excel_media_plan(excel_path, selected_sheets=selected_sheets)
+        parsed_list = placements or parse_excel_media_plan(excel_path, selected_sheets=selected_sheets)
         if not parsed_list:
             raise ValueError("No valid placements found in the selected worksheets.")
 
@@ -804,9 +834,9 @@ async def run_full_audit(
             )
             database.insert_history(
                 campaign_id=campaign_id,
-                event_type="IMPORT",
+                event_type="IMPORT" if excel_path else "UPDATE",
                 event_date=now_iso,
-                excel_filename=excel_path.name,
+                excel_filename=excel_path.name if excel_path else None,
                 check_id=db_check_id,
             )
 

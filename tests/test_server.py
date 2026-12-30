@@ -763,6 +763,48 @@ def test_multi_tag_campaign_permutations(monkeypatch):
     assert len(body["results"]) == 4
 
 
+def test_cancelled_tag_audit_message_hides_synthetic_campaign_id(monkeypatch):
+    import asyncio
+    import server
+
+    async def cancelled_run(**kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(server, "test_single_tag", cancelled_run)
+    client = TestClient(server.app)
+    job_id = client.post("/api/test-tag", json={"tag_html": "<ins class='dcmads'></ins>"}).json()["job_id"]
+    assert "event: cancelled" in client.get(f"/api/stream/{job_id}").text
+
+    assert client.get("/api/jobs/current").json()["unrun_summary"] == (
+        "Check was Cancelled. Remaining 1 placement tags were not run."
+    )
+
+
+@pytest.mark.parametrize("scope, shows_id", [("TAG_AUDIT", False), ("FULL", True)])
+def test_summary_shows_campaign_id_only_for_real_campaigns(scope, shows_id):
+    from models import CheckReport
+    from reporter.template import render_summary
+
+    summary = render_summary(CheckReport(
+        check_id=1,
+        campaign_id=99999999,
+        campaign_name="My Campaign",
+        advertiser_id=1,
+        advertiser_name="Ford",
+        target_model="Ranger",
+        campaign_type="RAQ",
+        check_date="2026-12-30T00:00:00+00:00",
+        check_scope=scope,
+        check_result="PASS",
+        total_placements=0,
+        passed_placements=0,
+        failed_placements=0,
+        placements=[],
+    ))
+    assert ("99999999" in summary) is shows_id
+    assert "- Campaign Name: My Campaign" in summary
+
+
 def test_catalog_api_get_put_conflict_and_validation(tmp_path, monkeypatch):
     import json
     import catalog

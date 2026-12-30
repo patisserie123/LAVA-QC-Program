@@ -179,7 +179,7 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
     conn.close()
 
 
-def ensure_db_exists(db_path: Path | str = DB_FILE) -> None:
+def ensure_db_exists(db_path: Optional[Path | str] = None) -> None:
     """Create and initialize the SQLite database if it does not exist yet."""
     init_db(db_path)
 
@@ -188,7 +188,7 @@ def upsert_campaign(
     campaign_id: int,
     folder_path: str,
     campaign_json_path: Optional[str] = None,
-    db_path: Path | str = DB_FILE,
+    db_path: Optional[Path | str] = None,
 ) -> None:
     conn = get_connection(db_path)
     with conn:
@@ -202,7 +202,7 @@ def upsert_campaign(
     conn.close()
 
 
-def get_campaign_record(campaign_id: int, db_path: Path | str = DB_FILE) -> Optional[dict[str, Any]]:
+def get_campaign_record(campaign_id: int, db_path: Optional[Path | str] = None) -> Optional[dict[str, Any]]:
     conn = get_connection(db_path)
     row = conn.execute(
         "SELECT campaign_id, folder_path, campaign_json_path FROM campaigns WHERE campaign_id = ?;",
@@ -223,7 +223,7 @@ def delete_check(campaign_id: int, check_ref: int, db_path: Optional[Path | str]
     return target
 
 
-def delete_campaign(campaign_id: int, db_path: Path | str = DB_FILE) -> bool:
+def delete_campaign(campaign_id: int, db_path: Optional[Path | str] = None) -> bool:
     conn = get_connection(db_path)
     with conn:
         cursor = conn.execute("DELETE FROM campaigns WHERE campaign_id = ?;", (campaign_id,))
@@ -242,7 +242,7 @@ def insert_check(
     check_num: Optional[int] = None,
     warning_placements: int = 0,
     fail_warning_placements: int = 0,
-    db_path: Path | str = DB_FILE
+    db_path: Optional[Path | str] = None
 ) -> int:
     conn = get_connection(db_path)
     with conn:
@@ -267,7 +267,7 @@ def insert_history(
     event_date: str,
     excel_filename: Optional[str] = None,
     check_id: Optional[int] = None,
-    db_path: Path | str = DB_FILE
+    db_path: Optional[Path | str] = None
 ) -> int:
     conn = get_connection(db_path)
     with conn:
@@ -280,7 +280,7 @@ def insert_history(
     return history_id
 
 
-def list_campaigns(db_path: Path | str = DB_FILE) -> list[dict[str, Any]]:
+def list_campaigns(db_path: Optional[Path | str] = None) -> list[dict[str, Any]]:
     conn = get_connection(db_path)
     rows = conn.execute("""
         SELECT c.campaign_id, c.folder_path,
@@ -296,7 +296,7 @@ def list_campaigns(db_path: Path | str = DB_FILE) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def get_next_check_num(campaign_id: int, db_path: Path | str = DB_FILE) -> int:
+def get_next_check_num(campaign_id: int, db_path: Optional[Path | str] = None) -> int:
     conn = get_connection(db_path)
     row = conn.execute(
         "SELECT COALESCE(MAX(check_num), 0) + 1 AS next_num FROM checks WHERE campaign_id = ?;",
@@ -306,7 +306,7 @@ def get_next_check_num(campaign_id: int, db_path: Path | str = DB_FILE) -> int:
     return int(row["next_num"]) if row else 1
 
 
-def get_campaign_checks(campaign_id: int, db_path: Path | str = DB_FILE) -> list[dict[str, Any]]:
+def get_campaign_checks(campaign_id: int, db_path: Optional[Path | str] = None) -> list[dict[str, Any]]:
     conn = get_connection(db_path)
     rows = conn.execute("""
         SELECT check_id, COALESCE(check_num, check_id) AS check_num, campaign_id, check_date, check_scope, check_result, report_path, summary_path
@@ -331,7 +331,7 @@ def get_check(campaign_id: int, check_ref: int, db_path: Optional[Path | str] = 
     return dict(row) if row else None
 
 
-def get_campaign_history(campaign_id: int, db_path: Path | str = DB_FILE) -> list[dict[str, Any]]:
+def get_campaign_history(campaign_id: int, db_path: Optional[Path | str] = None) -> list[dict[str, Any]]:
     conn = get_connection(db_path)
     rows = conn.execute("""
         SELECT history_id, campaign_id, event_type, event_date, excel_filename, check_id
