@@ -348,7 +348,8 @@ def render_summary(report: CheckReport) -> str:
                     c_verdict = "⚠️ Warning"
                 else:
                     c_verdict = "✅ Passed all checks"
-                lines.append(f"- Creative {c.creative_id}: {c_verdict}. ({rot_str} rotation).")
+                motion_label = " (Static)" if c.is_static is True else (" (Animated)" if c.is_static is False else "")
+                lines.append(f"- Creative {c.creative_id}{motion_label}: {c_verdict}. ({rot_str} rotation).")
                 for q_line in _format_landing_queries(c.landing_page_url):
                     lines.append(f"  {q_line}")
                 for t_line in _format_extracted_text(c.extracted_texts):

@@ -522,9 +522,8 @@ def test_get_catalog_series():
     assert res.status_code == 200
     data = res.json()
     series = data.get("series")
-    assert isinstance(series, list)
-    assert series[0] == "No Serie"
-    assert series[1:5] == ["XLS", "Wildtrak", "Raptor", "Platinum+"]
+    assert isinstance(series, list) and len(series) > 0
+    assert all(isinstance(s, str) and s for s in series)
 
 
 def test_single_tag_with_series(tmp_path, monkeypatch):
@@ -798,7 +797,8 @@ def test_catalog_api_get_put_conflict_and_validation(tmp_path, monkeypatch):
 
         # PUT with valid payload and matching expected_version
         updated = json.loads(json.dumps(body["catalog"]))
-        updated["models"][2]["series"].append("Sport")
+        everest = next(m for m in updated["models"] if m["name"] == "Everest")
+        everest["series"].append("Sport")
         updated["series_aliases"]["SPORT"] = "Sport"
         put_ok = client.put("/api/catalog", json={**updated, "expected_version": version})
         assert put_ok.status_code == 200

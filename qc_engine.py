@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 from urllib.parse import urlparse
-from catalog import FORD_SERIES_ALIAS_MAP, MODEL_FAMILY_MAP, OFFICIAL_MODELS, classify_cta_intent
+from catalog import FORD_SERIES_ALIAS_MAP, OFFICIAL_MODELS, classify_cta_intent
 from models import Creative, Placement
 
 
@@ -97,15 +97,12 @@ def evaluate_placement_checks(
             )
 
         # ── Check 6: Vehicle Model Match ─────────────────────────
-        # Landing page model check (with Ranger Raptor -> Ranger family equivalence)
-        target_family = MODEL_FAMILY_MAP.get(target_model, target_model).strip().lower()
+        # Landing page model check
         if c.landing_page_model:
             lp_model_clean = c.landing_page_model.strip().lower()
-            lp_family = MODEL_FAMILY_MAP.get(c.landing_page_model.strip(), c.landing_page_model).strip().lower()
             if (
                 target_model_clean not in lp_model_clean
                 and lp_model_clean not in target_model_clean
-                and target_family != lp_family
             ):
                 failures.append(
                     f"Check 6 (Model Match): Creative {c_id}: Landing page URL specifies the "
@@ -118,11 +115,9 @@ def evaluate_placement_checks(
             other_known_models = [m.lower() for m in OFFICIAL_MODELS]
             # Flag if an explicitly different model is prominently stated
             for other_m in other_known_models:
-                other_family = MODEL_FAMILY_MAP.get(other_m.title(), other_m).lower()
                 if (
                     other_m in full_text
                     and other_m != target_model_clean
-                    and other_family != target_family
                     and target_model_clean not in full_text
                 ):
                     failures.append(

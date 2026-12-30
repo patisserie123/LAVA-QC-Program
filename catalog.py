@@ -52,7 +52,6 @@ class CatalogSnapshot:
     ui_models: tuple[str, ...]
     official_series: tuple[str, ...]
     model_series_map: dict[str, tuple[str, ...]]
-    model_family_map: dict[str, str]
     series_alias_map: dict[str, str]
     model_keywords: tuple[tuple[str, str], ...]
 
@@ -79,9 +78,6 @@ def _build_snapshot(data: dict[str, Any]) -> CatalogSnapshot:
     model_series_map = {
         m["name"]: tuple(m["series"]) for m in models_meta if m.get("ui_visible", True)
     }
-    model_family_map = {
-        m["name"]: m["family"] for m in models_meta if m.get("family") and m["family"] != m["name"]
-    }
     series_alias_map = {
         k.upper(): v for k, v in data["series_aliases"].items()
     }
@@ -98,7 +94,6 @@ def _build_snapshot(data: dict[str, Any]) -> CatalogSnapshot:
         ui_models=ui_models,
         official_series=official_series,
         model_series_map=model_series_map,
-        model_family_map=model_family_map,
         series_alias_map=series_alias_map,
         model_keywords=model_keywords,
     )
@@ -136,8 +131,6 @@ def normalize_catalog(data: dict[str, Any]) -> dict[str, Any]:
             nm = dict(m)
             if isinstance(nm.get("name"), str):
                 nm["name"] = nm["name"].strip()
-            if isinstance(nm.get("family"), str):
-                nm["family"] = nm["family"].strip()
             if "ui_visible" not in nm:
                 nm["ui_visible"] = True
             if isinstance(nm.get("keywords"), list):
@@ -218,10 +211,6 @@ def validate_catalog(data: dict[str, Any]) -> list[dict[str, str]]:
             ui_visible = m.get("ui_visible", True)
             if not isinstance(ui_visible, bool):
                 errors.append({"field": f"{prefix}.ui_visible", "message": "'ui_visible' must be a boolean."})
-
-            family = m.get("family")
-            if not isinstance(family, str) or not family.strip():
-                errors.append({"field": f"{prefix}.family", "message": "'family' must be a non-empty string."})
 
             keywords = m.get("keywords")
             if not isinstance(keywords, list):
@@ -355,9 +344,6 @@ MODEL_SERIES_MAP: dict[str, list[str]] = {
     k: list(v) for k, v in _SNAPSHOT.model_series_map.items()
 }
 
-# Maps sub-models/variants to their parent campaign model family
-MODEL_FAMILY_MAP: dict[str, str] = dict(_SNAPSHOT.model_family_map)
-
 # Placement suffix & Series mapping (uppercase keys for case-insensitive lookup)
 FORD_SERIES_ALIAS_MAP: dict[str, str] = dict(_SNAPSHOT.series_alias_map)
 
@@ -396,8 +382,6 @@ def reload_catalog(new_data: Optional[dict[str, Any]] = None) -> CatalogSnapshot
     OFFICIAL_SERIES[:] = list(snapshot.official_series)
     MODEL_SERIES_MAP.clear()
     MODEL_SERIES_MAP.update({k: list(v) for k, v in snapshot.model_series_map.items()})
-    MODEL_FAMILY_MAP.clear()
-    MODEL_FAMILY_MAP.update(snapshot.model_family_map)
     FORD_SERIES_ALIAS_MAP.clear()
     FORD_SERIES_ALIAS_MAP.update(snapshot.series_alias_map)
     _MODEL_KEYWORDS[:] = list(snapshot.model_keywords)

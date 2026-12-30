@@ -172,7 +172,6 @@ class CatalogModelEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
     ui_visible: bool = True
-    family: str
     keywords: list[str]
     series: list[str]
 

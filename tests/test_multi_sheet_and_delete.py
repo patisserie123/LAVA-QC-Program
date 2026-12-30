@@ -72,7 +72,7 @@ def test_multi_sheet_excel_parsing(tmp_path):
     )
     _fill_sheet(
         ws2, 8803572, "Ford Vietnam Display", 36968867, "Everest Campaign",
-        2001, "Dantri", "f_vn_t1_everest_q1_ds_970x250_cpl_raq-Titanium",
+        2001, "Dantri", "f_vn_t1_everest_q1_ds_970x250_cpl_raq-Platinum+",
         "970x250", "2027-01-01", "2027-03-31", tag_everest,
     )
 
@@ -90,7 +90,7 @@ def test_multi_sheet_excel_parsing(tmp_path):
 
     p2 = next(p for p in placements if p.campaign_id == 36968867)
     assert p2.sheet_name == "Everest_Campaign"
-    assert p2.series_canonical == "Titanium"
+    assert p2.series_canonical == "Platinum+"
     assert p2.declared_dimension == "970x250"
 
 

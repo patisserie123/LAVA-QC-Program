@@ -1549,7 +1549,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const details = p.creatives
         .map((c) => {
           const rotLabel = c.rotation_fraction ? `${c.rotation_percentage}% (${c.rotation_fraction})` : `${c.rotation_percentage}%`;
-          let extra = `<strong>Creative ${c.creative_id}</strong> (${rotLabel})`;
+          const motionLabel = c.is_static === true ? ' (Static)' : c.is_static === false ? ' (Animated)' : '';
+          let extra = `<strong>Creative ${c.creative_id}${motionLabel}</strong> (${rotLabel})`;
           if (c.screenshot_url) {
             extra += `<br><a href="${c.screenshot_url}" target="_blank"><img src="${c.screenshot_url}" style="max-height:80px;max-width:120px;border-radius:4px;border:1px solid #cbd5e1;margin-top:4px;display:block;"></a>`;
           }
@@ -2842,23 +2843,9 @@ document.addEventListener('DOMContentLoaded', () => {
       nameField.appendChild(nameLabel);
       nameField.appendChild(nameInput);
 
-      const familyField = document.createElement('div');
-      familyField.className = 'option-field';
-      const familyLabel = document.createElement('label');
-      familyLabel.textContent = 'Family';
-      const familyInput = document.createElement('input');
-      familyInput.type = 'text';
-      familyInput.value = m.family || '';
-      familyInput.dataset.fieldPath = `models[${idx}].family`;
-      familyInput.addEventListener('input', () => {
-        m.family = familyInput.value;
-      });
-      familyField.appendChild(familyLabel);
-      familyField.appendChild(familyInput);
-
       const visLabel = document.createElement('label');
       visLabel.className = 'catalog-model-visible';
-      visLabel.title = 'Uncheck for hidden sub-models like Ranger Raptor';
+      visLabel.title = 'Uncheck for hidden sub-models';
       const visCheck = document.createElement('input');
       visCheck.type = 'checkbox';
       visCheck.checked = m.ui_visible !== false;
@@ -2872,7 +2859,6 @@ document.addEventListener('DOMContentLoaded', () => {
       visLabel.appendChild(visText);
 
       grid.appendChild(nameField);
-      grid.appendChild(familyField);
       grid.appendChild(visLabel);
       card.appendChild(grid);
 
@@ -3163,7 +3149,6 @@ document.addEventListener('DOMContentLoaded', () => {
       catalogDraft.models.push({
         name: '',
         ui_visible: true,
-        family: '',
         keywords: [],
         series: ['No Serie'],
       });

@@ -210,3 +210,98 @@ async def test_audit_single_placement_closes_context_on_cancellation(tmp_path: P
     assert elapsed < 3.0
     mock_context.close.assert_awaited_once()
 
+
+class _FakeHash:
+    def __init__(self, value: int):
+        self.value = value
+
+    def __sub__(self, other: "_FakeHash") -> int:
+        return abs(self.value - other.value)
+
+
+@pytest.mark.asyncio
+async def test_capture_creative_frames_static_returns_early():
+    sample_img = Image.new("RGB", (300, 250), color=(20, 120, 220))
+    screenshot_mock = AsyncMock(return_value=(sample_img, b"pngbytes", False))
+    hashes = [_FakeHash(0), _FakeHash(0), _FakeHash(0), _FakeHash(0)]
+    capture_info = {}
+
+    with (
+        patch.object(runner, "_screenshot_banner", screenshot_mock),
+        patch.object(runner, "is_blank_or_solid_image", return_value=False),
+        patch.object(runner.asyncio, "sleep", AsyncMock()),
+        patch.object(runner.imagehash, "phash", side_effect=hashes),
+    ):
+        img, shot_bytes = await runner.capture_creative_frames(
+            MagicMock(), MagicMock(), max_timeout=20.0, capture_info=capture_info
+        )
+
+    assert img is sample_img
+    assert shot_bytes == b"pngbytes"
+    assert screenshot_mock.await_count == runner.STATIC_CHECK_FRAMES_REQUIRED + 1
+    assert capture_info["is_static"] is True
+    assert capture_info["animation_timed_out"] is False
+
+
+@pytest.mark.asyncio
+async def test_capture_creative_frames_animated_waits_for_stability():
+    sample_img = Image.new("RGB", (300, 250), color=(20, 120, 220))
+    screenshot_mock = AsyncMock(return_value=(sample_img, b"pngbytes", False))
+    hashes = [
+        _FakeHash(0),   # Frame 1
+        _FakeHash(10),  # Frame 2 (changed -> animated)
+        _FakeHash(10),  # stable_count = 1
+        _FakeHash(10),  # stable_count = 2
+        _FakeHash(10),  # stable_count = 3
+        _FakeHash(10),  # stable_count = 4 == ANIMATION_STABLE_FRAMES_REQUIRED
+    ]
+    capture_info = {}
+
+    with (
+        patch.object(runner, "_screenshot_banner", screenshot_mock),
+        patch.object(runner, "is_blank_or_solid_image", return_value=False),
+        patch.object(runner.asyncio, "sleep", AsyncMock()),
+        patch.object(runner.imagehash, "phash", side_effect=hashes),
+    ):
+        img, shot_bytes = await runner.capture_creative_frames(
+            MagicMock(), MagicMock(), max_timeout=20.0, capture_info=capture_info
+        )
+
+    assert img is sample_img
+    assert shot_bytes == b"pngbytes"
+    assert screenshot_mock.await_count == 2 + runner.ANIMATION_STABLE_FRAMES_REQUIRED
+    assert capture_info["is_static"] is False
+    assert capture_info["animation_timed_out"] is False
+
+
+@pytest.mark.asyncio
+async def test_capture_creative_frames_timeout_sets_flags():
+    sample_img = Image.new("RGB", (300, 250), color=(20, 120, 220))
+    screenshot_mock = AsyncMock(return_value=(sample_img, b"pngbytes", False))
+    hash_val = 0
+
+    def next_hash(_img):
+        nonlocal hash_val
+        hash_val += 10
+        return _FakeHash(hash_val)
+
+    times = [0.0, 0.5, 1.5, 2.5]
+    capture_info = {}
+
+    with (
+        patch.object(runner, "_screenshot_banner", screenshot_mock),
+        patch.object(runner, "is_blank_or_solid_image", return_value=False),
+        patch.object(runner.asyncio, "sleep", AsyncMock()),
+        patch.object(runner.imagehash, "phash", side_effect=next_hash),
+        patch.object(runner.time, "time", side_effect=times),
+    ):
+        img, shot_bytes = await runner.capture_creative_frames(
+            MagicMock(), MagicMock(), max_timeout=1.0, capture_info=capture_info
+        )
+
+    assert img is sample_img
+    assert shot_bytes == b"pngbytes"
+    assert capture_info["is_static"] is False
+    assert capture_info["animation_timed_out"] is True
+
+

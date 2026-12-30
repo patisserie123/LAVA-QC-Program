@@ -32,18 +32,21 @@ from PIL import Image
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 
 from catalog import classify_cta_intent, detect_campaign_type, parse_landing_page
+from config import (
+    ANIMATION_INTERVAL_SEC as ANIMATION_INTERVAL,
+    ANIMATION_MAX_TIMEOUT_SEC as ANIMATION_MAX_TIMEOUT,
+    ANIMATION_STABLE_FRAMES_REQUIRED,
+    ANIMATION_STABLE_THRESHOLD,
+    IMPRESSIONS_PER_PLACEMENT,
+    OPERATION_TIMEOUT_MS,
+    PHASH_THRESHOLD,
+    SOFT_PLACEMENT_BUDGET_SEC as SOFT_PLACEMENT_BUDGET,
+    STATIC_CHECK_FRAMES_REQUIRED,
+)
 from ocr_service import run_ocr_async
 from models import Creative, Placement
 
 logger = logging.getLogger(__name__)
-
-PHASH_THRESHOLD = 10  # Hamming distance to consider two creative impressions the same creative
-ANIMATION_STABLE_THRESHOLD = 2  # Tighter pHash distance to detect when animation has truly settled
-ANIMATION_INTERVAL = 1.5  # Seconds between frames when checking animation
-ANIMATION_MAX_TIMEOUT = 20.0  # Max seconds before stopping animation stabilization
-IMPRESSIONS_PER_PLACEMENT = 20  # Fixed number of impressions to run per placement
-SOFT_PLACEMENT_BUDGET = 250.0  # Soft budget (s) to return discovered creatives before hard timeout
-OPERATION_TIMEOUT_MS = 3000  # Default ms for selector wait
 
 
 class BrowserManager:
@@ -195,11 +198,13 @@ async def capture_creative_frames(
     """
     Captures the creative.
     - Takes Frame 1 (initial/static check at t=0).
-    - Checks Frame 2 at t=ANIMATION_INTERVAL.
-      - If Hash(Frame 2) == Hash(Frame 1): Banner is STATIC! Returns immediately.
-      - If Hash(Frame 2) != Hash(Frame 1): Banner is ANIMATING!
-        Polls at ANIMATION_INTERVAL until 3 consecutive stable checks (animation has stopped),
-        or until max_timeout is reached.
+    - Polls at ANIMATION_INTERVAL:
+      - If no frame change is observed for STATIC_CHECK_FRAMES_REQUIRED consecutive
+        intervals (Frames 1, 2, ..., STATIC_CHECK_FRAMES_REQUIRED + 1 match),
+        the banner is classified as STATIC and returned immediately.
+      - Once any frame changes by more than ANIMATION_STABLE_THRESHOLD, the banner
+        is ANIMATING and polls until ANIMATION_STABLE_FRAMES_REQUIRED consecutive
+        stable intervals (animation has stopped), or until max_timeout is reached.
     """
     start_time = time.time()
     clip_used = False
@@ -224,8 +229,9 @@ async def capture_creative_frames(
     last_bytes = shot_bytes
     last_hash = h0
 
-    # 2. Poll at ANIMATION_INTERVAL until 3 consecutive stable checks (4.5s) or max_timeout
+    # 2. Poll at ANIMATION_INTERVAL until static early-return, animation settles, or max_timeout
     stable_count = 0
+    saw_change = False
     while (time.time() - start_time) < max_timeout:
         await asyncio.sleep(ANIMATION_INTERVAL)
         try:
@@ -236,12 +242,22 @@ async def capture_creative_frames(
             curr_hash = imagehash.phash(img)
             if abs(curr_hash - last_hash) <= ANIMATION_STABLE_THRESHOLD:
                 stable_count += 1
-                if stable_count >= 3:
+                if not saw_change and stable_count >= STATIC_CHECK_FRAMES_REQUIRED:
                     if capture_info is not None:
                         capture_info["clip_fallback_used"] = clip_used
+                        capture_info["is_static"] = True
+                        capture_info["animation_timed_out"] = False
+                        capture_info["stabilisation_duration"] = round(time.time() - start_time, 2)
+                    return img, shot_bytes
+                if saw_change and stable_count >= ANIMATION_STABLE_FRAMES_REQUIRED:
+                    if capture_info is not None:
+                        capture_info["clip_fallback_used"] = clip_used
+                        capture_info["is_static"] = False
+                        capture_info["animation_timed_out"] = False
                         capture_info["stabilisation_duration"] = round(time.time() - start_time, 2)
                     return img, shot_bytes
             else:
+                saw_change = True
                 stable_count = 0
             last_img = img
             last_bytes = shot_bytes
@@ -251,6 +267,7 @@ async def capture_creative_frames(
 
     if capture_info is not None:
         capture_info["clip_fallback_used"] = clip_used
+        capture_info["is_static"] = False
         capture_info["animation_timed_out"] = True
         capture_info["stabilisation_duration"] = round(time.time() - start_time, 2)
     return last_img, last_bytes
@@ -395,6 +412,7 @@ async def audit_single_placement(
         "capture_failures": 0,
         "clip_fallback_used": 0,
         "animation_timeouts": 0,
+        "static_creatives": 0,
         "stabilisation_durations": [],
         "duplicate_creatives": 0,
         "termination_reason": "completed",
@@ -539,6 +557,9 @@ async def audit_single_placement(
 
             curr_stab = capture_info.get("stabilisation_duration", 0.0)
             curr_timed_out = bool(capture_info.get("animation_timed_out", False))
+            curr_is_static = bool(capture_info.get("is_static", False))
+            if curr_is_static:
+                metrics["static_creatives"] += 1
             if matched_idx >= 0:
                 # Existing creative
                 metrics["duplicate_creatives"] += 1
@@ -554,6 +575,7 @@ async def audit_single_placement(
                     discovered[matched_idx]["hash"] = final_hash
                     discovered[matched_idx]["stabilisation_duration"] = curr_stab
                     discovered[matched_idx]["animation_timed_out"] = curr_timed_out
+                    discovered[matched_idx]["is_static"] = curr_is_static
                     screenshot_updated = True
                 if adsafe_fired_this_impression:
                     discovered[matched_idx]["adsafe_hits"] += 1
@@ -619,6 +641,7 @@ async def audit_single_placement(
                     "screenshot_bytes": final_bytes,
                     "stabilisation_duration": curr_stab,
                     "animation_timed_out": curr_timed_out,
+                    "is_static": curr_is_static,
                 }
                 discovered.append(entry)
                 metrics["discovered_creatives"] = len(discovered)
@@ -696,6 +719,7 @@ async def audit_single_placement(
             ocr_status=d.get("ocr_status", "not_run"),
             ocr_error=d.get("ocr_error"),
             ocr_error_code=d.get("ocr_error_code"),
+            is_static=d.get("is_static"),
         )
         creatives.append(creative_obj)
 

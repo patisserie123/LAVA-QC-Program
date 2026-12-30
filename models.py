@@ -51,6 +51,7 @@ class Creative:
     ocr_status: str = "not_run"       # "success" | "no_text" | "failed" | "not_run"
     ocr_error: Optional[str] = None
     ocr_error_code: Optional[str] = None
+    is_static: Optional[bool] = None
     warnings: list[str] = field(default_factory=list)
 
 

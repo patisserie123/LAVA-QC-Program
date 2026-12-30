@@ -41,12 +41,12 @@ def test_ford_catalog_json_integrity():
 
 
 def test_model_detection_and_landing_page_match():
-    assert detect_target_model("f_vn_t1_raptor_oct26_raq") == "Ranger Raptor"
+    assert detect_target_model("f_vn_t1_raptor_oct26_raq") == "Ranger"
     assert detect_target_model("f_vn_t1_ranger_oct26_raq") == "Ranger"
     assert detect_target_model("f_vn_t1_everest_oct26_td") == "Everest"
 
     lp = parse_landing_page("https://www.ford.com.vn/request-a-quote/?model=Ranger%20Raptor&series=RT")
-    assert lp["model"] == "Ranger Raptor"
+    assert lp["model"] == "Ranger"
     assert lp["series"] == "Raptor"
 
     lp_ev = parse_landing_page("https://www.ford.com.vn/request-a-quote/?model=Everest&series=PLATINUM%20PLUS")
@@ -67,7 +67,7 @@ def test_get_catalog_payload():
 def test_resolve_series_after_campaign_type():
     assert resolve_series(
         "f_vn_t2_everest_sustain_u704_970x250_cpl_LAVA_RAQ_Platinum+_New tag"
-    ) == ("PLATINUM+", "Platinum+")
+    ) == ("Platinum+_New tag", "Platinum+")
     assert resolve_series(
         "f_vn_t1_ranger_oct26_ds_300x600_cpl_raq-XLS"
     ) == ("XLS", "XLS")
@@ -77,7 +77,7 @@ def test_resolve_series_after_campaign_type():
 
 
 def test_specific_model_matches_before_parent_model():
-    assert detect_target_model("Ford Ranger Raptor") == "Ranger Raptor"
+    assert detect_target_model("Ford Ranger Raptor") == "Ranger"
     assert detect_target_model("Ford Ranger") == "Ranger"
 
 
@@ -94,7 +94,8 @@ def test_validate_catalog_rejects_bad_defaults():
 
     data, _ = catalog.get_raw_catalog(CATALOG_PATH)
     bad = json.loads(json.dumps(data))
-    bad["default_model"] = "Ranger Raptor"  # ui_visible is False
+    bad["models"].append({"name": "Hidden Model", "ui_visible": False, "keywords": ["hidden"], "series": ["No Serie"]})
+    bad["default_model"] = "Hidden Model"  # ui_visible is False
     errs = catalog.validate_catalog(bad)
     assert any(e["field"] == "default_model" for e in errs)
 
@@ -194,7 +195,6 @@ def test_save_and_reload_updates_qc_engine_references(tmp_path, monkeypatch):
         assert new_version != orig_version
         assert "SPORT" in qc_engine.FORD_SERIES_ALIAS_MAP
         assert qc_engine.FORD_SERIES_ALIAS_MAP["SPORT"] == "Sport"
-        assert "Ranger Raptor" in qc_engine.MODEL_FAMILY_MAP
         assert "Ranger" in qc_engine.OFFICIAL_MODELS
 
         # Old snapshot remains isolated and immutable

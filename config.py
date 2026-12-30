@@ -34,6 +34,7 @@ PHASH_THRESHOLD = 10 # (looser threshold used later to group impressions as the 
 ANIMATION_STABLE_THRESHOLD = 2 # max pHash Hamming distance considered "unchanged"
 ANIMATION_INTERVAL_SEC = 1.5 # interval between screenshots
 ANIMATION_MAX_TIMEOUT_SEC = 20.0
+STATIC_CHECK_FRAMES_REQUIRED = 2 # number of unchanged intervals (3.0s at 1.5s) to classify a banner as static
 ANIMATION_STABLE_FRAMES_REQUIRED = 4 # number of intervals needed to be the same for animation to be considered as over
 BLANK_RETRY_SLEEP_SEC = 0.5
 FIRST_IMPRESSION_RETRY_SLEEP_SEC = 1.0

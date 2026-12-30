@@ -1,24 +1,15 @@
 {
-  "_note": "Model ordering: _match_model() checks keywords in order, so Ranger Raptor must remain above Ranger—the Form View includes Move Up/Down controls to preserve this.",
+  "_note": "Model ordering: _match_model() checks keywords in order, so place more specific models above broader ones—the Form View includes Move Up/Down controls to preserve this.",
   "default_model": "Ranger",
   "default_series": "XLS",
   "models": [
     {
-      "name": "Ranger Raptor",
-      "ui_visible": false,
-      "family": "Ranger",
-      "keywords": [
-        "raptor"
-      ],
-      "series": [
-        "Raptor"
-      ]
-    },
-    {
       "name": "Ranger",
       "ui_visible": true,
-      "family": "Ranger",
       "keywords": [
+        "new ranger raptor",
+        "raptor",
+        "new ranger",
         "ranger"
       ],
       "series": [
@@ -30,7 +21,6 @@
     {
       "name": "Everest",
       "ui_visible": true,
-      "family": "Everest",
       "keywords": [
         "everest"
       ],
@@ -42,7 +32,6 @@
     {
       "name": "Territory",
       "ui_visible": true,
-      "family": "Territory",
       "keywords": [
         "territory"
       ],
@@ -53,7 +42,6 @@
     {
       "name": "Transit",
       "ui_visible": true,
-      "family": "Transit",
       "keywords": [
         "transit"
       ],
@@ -67,7 +55,6 @@
     {
       "name": "Explorer",
       "ui_visible": true,
-      "family": "Explorer",
       "keywords": [
         "explorer"
       ],
